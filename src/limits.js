@@ -1,10 +1,17 @@
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import * as Toml from "smol-toml";
 import { config } from "./config.js";
 import { attachRenewals } from "./renewals.js";
 import { clampPercent, isoDate, readJson } from "./util.js";
+
+const execFileAsync = promisify(execFile);
+const ANTIGRAVITY_DAILY_ENDPOINT = "https://daily-cloudcode-pa.googleapis.com";
+const ANTIGRAVITY_PROD_ENDPOINT = "https://cloudcode-pa.googleapis.com";
+const ANTIGRAVITY_SUMMARY_WINDOW_MINS = { "5h": 300, weekly: 10080 };
 
 const KIMI_DEFAULT_OAUTH = "https://auth.kimi.com";
 const KIMI_DEFAULT_BASE = "https://api.kimi.com/coding/v1";
@@ -53,8 +60,11 @@ export function readT3Limits() {
   for (const entry of entries) {
     if (!entry.isFile() || !entry.name.endsWith(".json")) continue;
     const snapshot = readJson(path.join(config.t3Cache, entry.name));
-    if (!snapshot?.usageLimits || !snapshot.instanceId) continue;
-    const limits = snapshot.usageLimits;
+    if (!snapshot?.instanceId) continue;
+    const isAntigravityFallbackCandidate =
+      snapshot.driver === "antigravity" && snapshot.enabled !== false && snapshot.installed !== false;
+    if (!snapshot.usageLimits && !isAntigravityFallbackCandidate) continue;
+    const limits = snapshot.usageLimits ?? {};
     accounts.push({
       id: `t3:${snapshot.instanceId}`,
       provider: providerName(snapshot.driver),
@@ -87,9 +97,11 @@ function instanceEnvironment(instance) {
   return environment;
 }
 
-async function fetchJson(url, headers) {
+async function fetchJson(url, headers, options = {}) {
   const response = await fetch(url, {
+    method: options.method ?? "GET",
     headers: { Accept: "application/json", ...headers },
+    ...(options.body !== undefined ? { body: options.body } : {}),
     redirect: "error",
     signal: AbortSignal.timeout(10000),
   });
@@ -313,6 +325,221 @@ async function readKimiLimits(settings) {
   }
 }
 
+// Mirrors T3's Antigravity quota probe (antigravityUsageLimits.ts), adding macOS Keychain fallback
+// for oauth-personal when agy >= 1.5.18 stores credentials in the OS keyring instead of disk.
+export function decodeGoKeyringSecret(raw) {
+  let text = String(raw ?? "").trim();
+  if (!text) return null;
+  if (text.length >= 2 && text.length % 2 === 0 && /^[0-9a-fA-F]+$/.test(text)) {
+    const decoded = Buffer.from(text, "hex").toString("utf8");
+    if (decoded.startsWith("go-keyring-") || decoded.trimStart().startsWith("{")) text = decoded.trim();
+  }
+  if (text.startsWith("go-keyring-base64:")) return Buffer.from(text.slice(18), "base64").toString("utf8");
+  if (text.startsWith("go-keyring-encoded:")) return Buffer.from(text.slice(19), "hex").toString("utf8");
+  return text;
+}
+
+export function parseAntigravityCliToken(raw, now = Date.now()) {
+  const text = decodeGoKeyringSecret(raw);
+  if (!text) return null;
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  const token = parsed?.token && typeof parsed.token === "object" ? parsed.token : parsed;
+  if (typeof token?.access_token !== "string" || !token.access_token) return null;
+  const expiryMs = Date.parse(token.expiry ?? "");
+  if (token.expiry && Number.isFinite(expiryMs) && expiryMs <= now + 60_000) {
+    return { expired: true };
+  }
+  return {
+    expired: false,
+    accessToken: token.access_token,
+    projectId: typeof parsed?.project_id === "string" ? parsed.project_id : undefined,
+  };
+}
+
+function antigravityQuotaWindow(id, label, quota, kind = "other", windowDurationMins) {
+  if (!Number.isFinite(quota?.remainingFraction)) return null;
+  const resetsAt = isoDate(quota.resetTime);
+  return {
+    id,
+    label,
+    kind,
+    usedPercent: clampPercent((1 - Math.max(0, Math.min(1, quota.remainingFraction))) * 100),
+    ...(resetsAt ? { resetsAt } : {}),
+    ...(windowDurationMins !== undefined ? { windowDurationMins } : {}),
+  };
+}
+
+function antigravitySummaryResetTime(bucket, windowDurationMins, requestedAt) {
+  const untouched =
+    bucket.remainingFraction === 1 &&
+    bucket.description === undefined &&
+    windowDurationMins !== undefined &&
+    Math.abs(Date.parse(bucket.resetTime ?? "") - requestedAt - windowDurationMins * 60_000) <= 60_000;
+  return untouched ? undefined : bucket.resetTime;
+}
+
+export function antigravitySummaryWindows(summary, requestedAt) {
+  const windows = new Map();
+  const groups = summary?.groups?.some((group) => group?.buckets?.length)
+    ? summary.groups
+    : [{ buckets: summary?.buckets }];
+  for (const group of groups ?? []) {
+    for (const bucket of group?.buckets ?? []) {
+      if (!bucket?.bucketId || bucket.disabled) continue;
+      const family = bucket.bucketId.startsWith("gemini-argon-")
+        ? group.displayName?.trim() || "Gemini Argon"
+        : bucket.bucketId.startsWith("gemini-carbon-")
+          ? group.displayName?.trim() || "Gemini Carbon"
+          : bucket.bucketId.startsWith("gemini-")
+            ? "Gemini"
+            : bucket.bucketId.startsWith("3p-")
+              ? "Claude & GPT (shared)"
+              : group.displayName?.trim() || bucket.bucketId;
+      const weekly = bucket.window === "weekly";
+      const session = bucket.window === "5h";
+      const windowDurationMins = ANTIGRAVITY_SUMMARY_WINDOW_MINS[bucket.window ?? ""];
+      const window = antigravityQuotaWindow(
+        bucket.bucketId,
+        `${family} · ${weekly ? "Weekly" : session ? "5-hour" : bucket.displayName?.trim() || "Quota"}`,
+        { ...bucket, resetTime: antigravitySummaryResetTime(bucket, windowDurationMins, requestedAt) },
+        weekly ? "weekly" : session ? "session" : "other",
+        windowDurationMins,
+      );
+      if (window) windows.set(window.id, window);
+    }
+  }
+  return [...windows.values()];
+}
+
+function antigravityModelWindows(body) {
+  const models = body?.models;
+  if (!models || typeof models !== "object") return [];
+  const windows = new Map();
+  for (const [modelId, model] of Object.entries(models)) {
+    const family =
+      model?.modelProvider === "MODEL_PROVIDER_GOOGLE" || modelId.startsWith("gemini-")
+        ? "Gemini"
+        : model?.modelProvider === "MODEL_PROVIDER_ANTHROPIC" || modelId.startsWith("claude-")
+          ? "Claude"
+          : model?.modelProvider === "MODEL_PROVIDER_OPENAI" || modelId.startsWith("gpt-")
+            ? "GPT"
+            : undefined;
+    if (!family) continue;
+    for (const [suffix, quota] of [["quota", model?.quotaInfo], ["weekly", model?.weeklyQuotaInfo]]) {
+      if (!quota) continue;
+      const window = antigravityQuotaWindow(
+        `${family.toLowerCase()}-${suffix}`,
+        `${family} · ${suffix === "weekly" ? "Weekly" : "Reported quota"}`,
+        quota,
+        suffix === "weekly" ? "weekly" : "other",
+        suffix === "weekly" ? 10080 : undefined,
+      );
+      if (!window) continue;
+      const previous = windows.get(window.id);
+      if (!previous || window.usedPercent > previous.usedPercent) windows.set(window.id, window);
+    }
+  }
+  return [...windows.values()];
+}
+
+async function readMacKeychainSecret(service, account) {
+  if (process.platform !== "darwin") return null;
+  try {
+    const { stdout } = await execFileAsync(
+      "/usr/bin/security",
+      ["find-generic-password", "-s", service, "-a", account, "-w"],
+      { timeout: 5000, maxBuffer: 64 * 1024 },
+    );
+    return stdout || null;
+  } catch {
+    return null;
+  }
+}
+
+async function readAntigravityToken(instanceId) {
+  const key = crypto.createHash("sha256").update(String(instanceId)).digest("hex");
+  const acpDir = path.join(config.t3Userdata, "providers", "antigravity", key, "antigravity-acp");
+  const cliTokenPath = path.join(acpDir, "antigravity-oauth-token");
+  let expiredFallback = null;
+  try {
+    if (fs.existsSync(cliTokenPath)) {
+      const parsed = parseAntigravityCliToken(fs.readFileSync(cliTokenPath, "utf8"));
+      if (parsed && !parsed.expired) return parsed;
+      if (parsed?.expired) expiredFallback = parsed;
+    }
+  } catch {
+    // Fall through to macOS Keychain.
+  }
+  const secret = await readMacKeychainSecret("gemini", "antigravity");
+  if (!secret) return expiredFallback;
+  return parseAntigravityCliToken(secret) ?? expiredFallback;
+}
+
+async function readAntigravityFallbackAccount(account, settings) {
+  const instance = settings?.providerInstances?.[account.instanceId];
+  const authMethod = instance?.config?.authMethod ?? "oauth-personal";
+  if (authMethod !== "oauth-personal" && authMethod !== "oauth-business") return null;
+  try {
+    const token = await readAntigravityToken(account.instanceId);
+    if (!token) return null;
+    if (token.expired) {
+      return {
+        ...account,
+        ...unavailable("Antigravity's saved sign-in has expired. Start an Antigravity turn to renew it, then refresh limits."),
+        source: "Antigravity quota API",
+      };
+    }
+    const endpoints = authMethod === "oauth-business"
+      ? [ANTIGRAVITY_PROD_ENDPOINT, ANTIGRAVITY_DAILY_ENDPOINT]
+      : [ANTIGRAVITY_DAILY_ENDPOINT, ANTIGRAVITY_PROD_ENDPOINT];
+    const headers = {
+      Authorization: `Bearer ${token.accessToken}`,
+      "Content-Type": "application/json",
+      "User-Agent": `antigravity/hub/2.24.0 (aidev_client; os_type=${process.platform}; arch=${process.arch}; cl=963137146)`,
+    };
+    const payload = JSON.stringify(token.projectId ? { project: token.projectId } : {});
+    const fetchWindows = async (operation, parse) => {
+      const results = await Promise.all(endpoints.map(async (endpoint) => {
+        const requestedAt = Date.now();
+        try {
+          const response = await fetchJson(`${endpoint}/v1internal:${operation}`, headers, {
+            method: "POST",
+            body: payload,
+          });
+          if (!response.ok) return [];
+          return parse(response.body, requestedAt);
+        } catch {
+          return [];
+        }
+      }));
+      const merged = new Map();
+      for (const window of results.flat()) {
+        if (!merged.has(window.id)) merged.set(window.id, window);
+      }
+      return [...merged.values()];
+    };
+    const summary = await fetchWindows("retrieveUserQuotaSummary", antigravitySummaryWindows);
+    const windows = summary.length ? summary : await fetchWindows("fetchAvailableModels", antigravityModelWindows);
+    if (windows.length === 0) return null;
+    const kindRank = { session: 0, weekly: 1, monthly: 2, other: 3 };
+    windows.sort((a, b) => (kindRank[a.kind] ?? 3) - (kindRank[b.kind] ?? 3) || a.label.localeCompare(b.label));
+    return {
+      ...account,
+      checkedAt: new Date().toISOString(),
+      windows,
+      unavailable: null,
+      source: "Antigravity quota API",
+    };
+  } catch {
+    return null;
+  }
+}
+
 const lastGoodFile = () => path.join(config.stateDir, "last-good-limits.json");
 
 function saveLastGood(store) {
@@ -326,17 +553,19 @@ function saveLastGood(store) {
   }
 }
 
-// Live readers fail whenever their credential lapses (Kimi's access token lasts 15 minutes), so a
-// failed read falls back to the last good one. Windows that have reset since are dropped: their
-// figures describe a period that is over.
+// Live readers and provider caches can fail temporarily when a token lapses, so a failed read
+// falls back to the last good one. Windows that have reset since are dropped: their figures
+// describe a period that is over.
 function withLastGood(results) {
   const store = readJson(lastGoodFile(), {}) ?? {};
   const now = Date.now();
   let changed = false;
   const value = results.map((result) => {
     if (result.windows?.length) {
-      store[result.id] = result;
-      changed = true;
+      if (JSON.stringify(store[result.id]) !== JSON.stringify(result)) {
+        store[result.id] = result;
+        changed = true;
+      }
       return result;
     }
     const saved = store[result.id];
@@ -360,9 +589,74 @@ export function knownLimitAccountIds() {
   return ids;
 }
 
+const isWindowExhausted = (window) =>
+  Number.isFinite(window?.usedPercent) && Math.max(0, Math.round(100 - window.usedPercent)) === 0;
+
+function isWeeklyExhausted(account) {
+  const weekly = (account.windows ?? []).filter((window) => window.kind === "weekly");
+  if (weekly.length === 0) return false;
+  const overall = weekly.filter((window) => window.id === "seven_day" || /^weekly$/i.test(String(window.label ?? "").trim()));
+  if (overall.length > 0) return overall.some(isWindowExhausted);
+  return weekly.every(isWindowExhausted);
+}
+
+// Earliest upcoming reset for the account's primary quota cycle (weekly/monthly when present,
+// otherwise any window). Untouched accounts with no reset timer sort last (Infinity).
+export function limitResetAtMs(account, now = Date.now()) {
+  const windows = account.windows ?? [];
+  const validReset = (window) => {
+    if (!window.resetsAt) return null;
+    const ms = Date.parse(window.resetsAt);
+    return Number.isFinite(ms) && ms > now ? ms : null;
+  };
+  const cycleWindows = windows.filter((window) => window.kind === "weekly" || window.kind === "monthly");
+  const pool = cycleWindows.length > 0 ? cycleWindows : windows;
+  const activePool = pool.filter((window) => !isWindowExhausted(window));
+  const candidates = (activePool.length > 0 ? activePool : pool)
+    .map(validReset)
+    .filter((ms) => ms !== null);
+  return candidates.length > 0 ? Math.min(...candidates) : Infinity;
+}
+
+// Keep three tiers:
+// 0: accounts with active limit windows (not weekly-exhausted) on top, ordered by soonest reset asc
+// 1: accounts without reported limit windows in the middle, alphabetical
+// 2: accounts whose weekly limit is exhausted on the bottom, alphabetical
+export function limitSortGroup(account) {
+  if (isWeeklyExhausted(account)) return 2;
+  if ((account.windows?.length ?? 0) > 0) return 0;
+  return 1;
+}
+
+export function compareLimitAccounts(a, b, now = Date.now()) {
+  const groupA = limitSortGroup(a);
+  const groupB = limitSortGroup(b);
+  if (groupA !== groupB) return groupA - groupB;
+  if (groupA === 0) {
+    const resetA = limitResetAtMs(a, now);
+    const resetB = limitResetAtMs(b, now);
+    if (resetA !== resetB) return resetA - resetB;
+  }
+  return String(a.label ?? "").localeCompare(String(b.label ?? ""));
+}
+
 function mergeLimits(custom, settings) {
-  const merged = [...readT3Limits(), ...custom].sort((a, b) => a.label.localeCompare(b.label));
+  const fallbacks = custom.antigravityFallbacks ?? new Map();
+  const t3Accounts = readT3Limits().map((account) => {
+    if (account.windows?.length) return account;
+    return fallbacks.get(account.id) ?? account;
+  });
+  const now = Date.now();
+  const merged = withLastGood([...t3Accounts, ...custom.accounts]).sort((a, b) => compareLimitAccounts(a, b, now));
   return attachRenewals(merged, settings, readT3ProviderSecret);
+}
+
+function needsAntigravityFallback(custom) {
+  if (!config.liveLimits) return false;
+  const fallbacks = custom?.antigravityFallbacks;
+  return readT3Limits().some(
+    (account) => account.provider === "antigravity" && !account.windows?.length && !fallbacks?.has(account.id),
+  );
 }
 
 // Usage requests must not wait on quota APIs (each can take up to 10s): serve the last reading
@@ -370,7 +664,7 @@ function mergeLimits(custom, settings) {
 // Local T3 provider caches are always read fresh from disk.
 export async function readLimits(settings, force = false) {
   if (!force && customCache) {
-    if (Date.now() - customCache.time >= 60000 && !refreshing) {
+    if ((Date.now() - customCache.time >= 60000 || needsAntigravityFallback(customCache.value)) && !refreshing) {
       refreshing = fetchCustomLimits(settings).catch(() => null).finally(() => { refreshing = null; });
     }
     return mergeLimits(customCache.value, settings);
@@ -387,12 +681,30 @@ export async function readLimits(settings, force = false) {
 async function fetchCustomLimits(settings) {
   // A slow background refresh must not replace a newer forced one that finished first.
   const generation = ++fetchGeneration;
-  const value = config.liveLimits
-    ? withLastGood(await Promise.all([readZaiLimits(settings), readKimiLimits(settings)]))
-    : [
+  const missingAntigravity = config.liveLimits
+    ? readT3Limits().filter((account) => account.provider === "antigravity" && !account.windows?.length)
+    : [];
+  let value;
+  if (config.liveLimits) {
+    const [zai, kimi, ...antigravityResults] = await Promise.all([
+      readZaiLimits(settings),
+      readKimiLimits(settings),
+      ...missingAntigravity.map((account) => readAntigravityFallbackAccount(account, settings)),
+    ]);
+    const antigravityFallbacks = new Map();
+    missingAntigravity.forEach((account, index) => {
+      antigravityFallbacks.set(account.id, antigravityResults[index] ?? null);
+    });
+    value = { accounts: [zai, kimi], antigravityFallbacks };
+  } else {
+    value = {
+      accounts: [
         { id: "zai-live", provider: "zai", label: "Z.ai / GLM", ...unavailable("Live limit lookup is disabled.", "unsupported"), source: "Z.ai quota API" },
         { id: "kimi-live", provider: "kimi", label: "Kimi Code", ...unavailable("Live limit lookup is disabled.", "unsupported"), source: "Kimi managed API" },
-      ];
+      ],
+      antigravityFallbacks: new Map(),
+    };
+  }
   if (generation === fetchGeneration || !customCache) customCache = { time: Date.now(), value };
   return value;
 }
