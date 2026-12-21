@@ -2,7 +2,7 @@ import http from "node:http";
 import path from "node:path";
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
-import { readKimiUsage, readPricing, readT3Settings, readT3StateUsage, readT3Usage } from "./collectors.js";
+import { collectAllUsage, readPricing, readT3Settings } from "./collectors.js";
 import { knownLimitAccountIds, readLimits } from "./limits.js";
 import { saveRenewalOverride } from "./renewals.js";
 import { aggregateRecords } from "./usage.js";
@@ -32,16 +32,8 @@ async function dashboard(url) {
   const force = url.searchParams.get("refresh") === "1";
   const settings = readT3Settings();
   const pricing = readPricing(settings);
-  const t3 = readT3Usage(settings, force);
-  const cachedProviders = new Set(
-    Object.entries(t3.source?.providers ?? {})
-      .filter(([, counts]) => (counts?.records ?? 0) > 0)
-      .map(([provider]) => provider),
-  );
-  const t3State = readT3StateUsage(settings, sinceMs, { cachedProviders, cacheMtimeMs: t3.cacheMtimeMs });
-  const [kimi, limits] = await Promise.all([readKimiUsage(sinceMs), readLimits(settings, force)]);
-  const sources = [t3.source, ...t3State.sources, kimi.source];
-  const records = [...t3.records, ...t3State.records, ...kimi.records];
+  const [collected, limits] = await Promise.all([collectAllUsage(settings, sinceMs, force), readLimits(settings, force)]);
+  const { sources, records, multiAccountProviders } = collected;
   const usage = aggregateRecords(records, {
     sinceMs,
     untilMs,
@@ -50,7 +42,7 @@ async function dashboard(url) {
     overrides: pricing.overrides,
     aliases: pricing.aliases,
     modelFilter: pricing.modelFilter,
-    multiAccountProviders: t3.multiAccountProviders,
+    multiAccountProviders,
   });
   return {
     ...usage,
@@ -65,6 +57,102 @@ async function dashboard(url) {
       liveLimits: process.env.DASHBOARD_LIVE_LIMITS !== "0",
       recordsScanned: records.length,
     },
+  };
+}
+
+function summarizeWidgetAccount(account) {
+  const rawWindows = Array.isArray(account.windows) ? account.windows : [];
+  const windows = rawWindows.map((w) => {
+    const used = Number.isFinite(w.usedPercent) ? Math.max(0, Math.min(100, Math.round(w.usedPercent * 10) / 10)) : 0;
+    const rem = Math.max(0, Math.round(100 - used));
+    return {
+      id: w.id,
+      label: w.label,
+      kind: w.kind,
+      usedPercent: used,
+      remainingPercent: rem,
+      resetsAt: w.resetsAt ?? null,
+    };
+  });
+  const isZero = (w) => w.remainingPercent === 0;
+  const weekly = windows.filter((w) => w.kind === "weekly");
+  const overallWeekly = weekly.filter((w) => w.id === "seven_day" || /^weekly$/i.test(String(w.label ?? "").trim()));
+  const weeklyExhausted = weekly.length > 0 && (overallWeekly.length > 0 ? overallWeekly.some(isZero) : weekly.every(isZero));
+  const monthly = windows.filter((w) => w.kind === "monthly" && !/\bmcp\b/i.test(String(w.label ?? "")));
+  const monthlyExhausted = monthly.length > 0 && monthly.every(isZero);
+  const session = windows.filter((w) => w.kind === "session");
+  const sessionExhausted = session.length > 0 && session.every(isZero);
+  const exhausted = weeklyExhausted || monthlyExhausted;
+  const available = windows.length > 0 && !exhausted && !sessionExhausted;
+
+  const primary =
+    (weeklyExhausted ? (overallWeekly.find(isZero) ?? weekly.find(isZero)) : null) ??
+    (monthlyExhausted ? monthly.find(isZero) : null) ??
+    overallWeekly[0] ??
+    weekly[0] ??
+    monthly[0] ??
+    session[0] ??
+    windows[0] ??
+    null;
+
+  return {
+    id: account.id,
+    provider: account.provider,
+    label: account.label ?? account.provider,
+    available,
+    exhausted,
+    stale: Boolean(account.stale),
+    checkedAt: account.checkedAt ?? null,
+    primaryRemainingPercent: primary ? primary.remainingPercent : null,
+    primaryWindowLabel: primary ? primary.label : null,
+    primaryResetsAt: primary ? primary.resetsAt : null,
+    windows,
+    unavailable: account.unavailable?.message ?? null,
+  };
+}
+
+async function widgetSummary(url) {
+  const force = url.searchParams.get("refresh") === "1";
+  const includeSpend = url.searchParams.get("spend") !== "0";
+  const timeZone = url.searchParams.get("timeZone") || "UTC";
+  const settings = readT3Settings();
+  const untilMs = Date.now();
+  const weekSinceMs = untilMs - 7 * 86400000;
+  const todaySinceMs = untilMs - 86400000;
+
+  const [limits, collected] = await Promise.all([
+    readLimits(settings, force),
+    includeSpend ? collectAllUsage(settings, weekSinceMs, force) : Promise.resolve(null),
+  ]);
+
+  let spend = null;
+  if (collected) {
+    const pricing = readPricing(settings);
+    const common = {
+      untilMs,
+      timeZone,
+      rates: pricing.rates,
+      overrides: pricing.overrides,
+      aliases: pricing.aliases,
+      modelFilter: pricing.modelFilter,
+      multiAccountProviders: collected.multiAccountProviders,
+    };
+    const todayAgg = aggregateRecords(collected.records, { ...common, sinceMs: todaySinceMs });
+    const weekAgg = aggregateRecords(collected.records, { ...common, sinceMs: weekSinceMs });
+    spend = {
+      todayUsd: Number((todayAgg.summary?.costUsd ?? 0).toFixed(2)),
+      weekUsd: Number((weekAgg.summary?.costUsd ?? 0).toFixed(2)),
+      todayTokens: todayAgg.summary?.totalTokens ?? 0,
+      weekTokens: weekAgg.summary?.totalTokens ?? 0,
+    };
+  }
+
+  return {
+    mode: "local",
+    readAt: new Date(untilMs).toISOString(),
+    syncedAt: null,
+    limits: limits.map(summarizeWidgetAccount),
+    spend,
   };
 }
 
@@ -144,8 +232,10 @@ const server = http.createServer(async (request, response) => {
     } catch {
       return json(response, 400, { error: "Malformed request." });
     }
-    if (url.pathname === "/api/health") return json(response, 200, { ok: true });
+    if (url.pathname === "/api/health") return json(response, 200, { ok: true, mode: "local" });
+    if (url.pathname === "/api/auth/status") return json(response, 200, { mode: "local", configured: true, authenticated: true });
     if (url.pathname === "/api/dashboard") return json(response, 200, await dashboard(url));
+    if (url.pathname === "/api/widget") return json(response, 200, await widgetSummary(url));
     if (url.pathname === "/api/limits") {
       const force = url.searchParams.get("refresh") === "1";
       return json(response, 200, { limits: await readLimits(readT3Settings(), force), readAt: new Date().toISOString() });
@@ -189,6 +279,15 @@ const host = "127.0.0.1";
 server.listen(Number.isInteger(port) ? port : 4789, host, () => {
   const address = server.address();
   console.log(`Usage dashboard: http://${host}:${typeof address === "object" && address ? address.port : port}`);
+  // Warm limits asynchronously after listen; avoid synchronous disk scans at boot so /api/health
+  // and /api/limits always respond immediately.
+  setTimeout(async () => {
+    try {
+      await readLimits(readT3Settings(), false);
+    } catch {
+      // Best-effort warm-up.
+    }
+  }, 50).unref();
 });
 for (const signal of ["SIGINT", "SIGTERM"]) {
   process.on(signal, () => server.close(() => process.exit(0)));

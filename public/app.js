@@ -86,16 +86,34 @@ function writeHiddenSeries(activeSeries = null) {
   writePreference("hiddenSeries", JSON.stringify([...state.hiddenSeries].slice(0, 64)));
 }
 
+const timeShort = new Intl.DateTimeFormat(undefined, { timeStyle: "medium" });
+
 const state = {
+  mode: "local",
+  configured: true,
+  authenticated: true,
+  accessOpen: false,
+  accessLoading: false,
+  tokens: [],
+  machines: [],
+  newToken: null,
+  authError: null,
+  authBusy: false,
   days: Number(readPreference("days", "7", (v) => ["1", "7", "30", "90"].includes(v))),
   metric: readPreference("metric", "cost", (v) => ["cost", "tokens", "limits"].includes(v)),
+  autoRefresh: readPreference("autoRefresh", "1", (v) => v === "0" || v === "1") === "1",
   breakdown: "model",
   data: null,
+  limits: null,
   loading: false,
+  bgRefreshing: false,
   requestId: 0,
   editingRenewal: null,
   savingRenewal: false,
   hiddenSeries: readHiddenSeries(),
+  error: null,
+  retryAttempt: 0,
+  nextRetryAt: null,
 };
 
 function windowBounds(days = state.days) {
@@ -131,22 +149,155 @@ const formatPeriod = (period, hourly) =>
 // background after the first load, so switching periods renders without waiting on the server.
 const periodCache = new Map();
 const PERIOD_TTL_MS = 60000;
-const REQUEST_TIMEOUT_MS = 25000;
+const LIMITS_POLL_MS = 60000;
+const USAGE_POLL_MS = 120000;
+const USAGE_TIMEOUT_MS = 45000;
+const LIMITS_TIMEOUT_MS = 15000;
+const RETRY_DELAYS_MS = [5000, 10000, 20000, 30000];
 let cacheEpoch = 0;
 let limitsVersion = 0;
 let renewalSaveId = 0;
+let lastUsageAt = 0;
 let lastLimitsAt = 0;
 let foregroundController = null;
 let prefetchController = null;
-let backgroundLimitsController = null;
+let backgroundController = null;
+
+const activeView = () => (state.metric === "limits" ? "limits" : "usage");
+const hasActiveViewData = () => (activeView() === "limits" ? state.limits !== null : state.data !== null);
+
+class RequestError extends Error {
+  constructor(message, { code = "unknown", status = null, detail = "" } = {}) {
+    super(message);
+    this.name = "RequestError";
+    this.code = code;
+    this.status = status;
+    this.detail = detail;
+  }
+}
+
+function classifyError(error, { view = activeView() } = {}) {
+  const at = Date.now();
+  if (error instanceof RequestError) {
+    if (error.code === "timeout") {
+      return {
+        view,
+        code: "timeout",
+        title: "Request timed out",
+        message: error.message,
+        detail: view === "limits"
+          ? "A provider quota API took too long to respond."
+          : "The local server took longer than expected while scanning usage files.",
+        at,
+        dismissed: false,
+      };
+    }
+    if (error.code === "http") {
+      return {
+        view,
+        code: "http",
+        status: error.status,
+        title: error.status >= 500 ? `Server error (HTTP ${error.status})` : `Request failed (HTTP ${error.status})`,
+        message: error.message,
+        detail: error.detail || "The local dashboard server returned an unexpected error.",
+        at,
+        dismissed: false,
+      };
+    }
+    if (error.code === "parse") {
+      return {
+        view,
+        code: "parse",
+        title: "Invalid server response",
+        message: error.message,
+        detail: "The response from the local server was truncated or malformed.",
+        at,
+        dismissed: false,
+      };
+    }
+  }
+  const isNetwork =
+    (typeof navigator !== "undefined" && navigator.onLine === false) ||
+    error instanceof TypeError ||
+    /failed to fetch|networkerror|load failed/i.test(error?.message ?? "");
+  if (isNetwork) {
+    return {
+      view,
+      code: "offline",
+      title: "Dashboard server unreachable",
+      message: "Could not connect to the local usage server.",
+      detail: "Check that local.usage-dashboard is running on 127.0.0.1:4789.",
+      at,
+      dismissed: false,
+    };
+  }
+  return {
+    view,
+    code: "unknown",
+    title: view === "limits" ? "Could not load limits" : "Could not load usage",
+    message: error?.message || "An unexpected error occurred.",
+    detail: "",
+    at,
+    dismissed: false,
+  };
+}
+
+function clearError(view = null) {
+  if (view && state.error && state.error.view !== view && state.error.view !== "global") return;
+  state.error = null;
+  state.retryAttempt = 0;
+  state.nextRetryAt = null;
+  syncControls();
+  renderNotices();
+  renderErrorView();
+}
+
+function handleUnauthorized() {
+  if (state.mode !== "cloudflare") return false;
+  foregroundController?.abort();
+  backgroundController?.abort();
+  prefetchController?.abort();
+  state.authenticated = false;
+  state.accessOpen = false;
+  state.loading = false;
+  state.bgRefreshing = false;
+  state.data = null;
+  state.limits = null;
+  state.error = null;
+  state.nextRetryAt = null;
+  state.retryAttempt = 0;
+  periodCache.clear();
+  syncControls();
+  renderAuthView();
+  renderNotices();
+  renderErrorView();
+  return true;
+}
+
+function recordError(error, { view = activeView(), scheduleAutoRetry = true } = {}) {
+  if (error instanceof RequestError && error.status === 401 && handleUnauthorized()) return;
+  state.error = classifyError(error, { view });
+  if (scheduleAutoRetry && state.autoRefresh) {
+    state.retryAttempt += 1;
+    const delay = RETRY_DELAYS_MS[Math.min(state.retryAttempt - 1, RETRY_DELAYS_MS.length - 1)];
+    state.nextRetryAt = Date.now() + delay;
+  } else {
+    state.nextRetryAt = null;
+  }
+  syncControls();
+  renderNotices();
+  renderErrorView();
+}
 
 function setLoading(loading) {
   state.loading = loading;
-  document.body.classList.toggle("loading", loading);
+  document.body.classList.toggle("loading", loading && hasActiveViewData());
   syncControls();
+  renderErrorView();
 }
 
 async function fetchJsonWithTimeout(url, parentSignal, options = {}) {
+  const { timeoutMs = USAGE_TIMEOUT_MS, ...fetchOptions } = options;
   const controller = new AbortController();
   let timedOut = false;
   const onParentAbort = () => controller.abort(parentSignal.reason);
@@ -157,14 +308,35 @@ async function fetchJsonWithTimeout(url, parentSignal, options = {}) {
   const timer = setTimeout(() => {
     timedOut = true;
     controller.abort();
-  }, REQUEST_TIMEOUT_MS);
+  }, timeoutMs);
   try {
-    const response = await fetch(url, { ...options, signal: controller.signal, cache: "no-store" });
-    const body = await response.json();
-    if (!response.ok) throw new Error(body.error ?? "Could not read usage.");
+    const response = await fetch(url, { ...fetchOptions, signal: controller.signal, cache: "no-store" });
+    const text = await response.text();
+    let body = null;
+    if (text) {
+      try {
+        body = JSON.parse(text);
+      } catch {
+        if (!response.ok) {
+          throw new RequestError(`Server returned HTTP ${response.status}.`, { code: "http", status: response.status });
+        }
+        throw new RequestError("Could not parse the dashboard response.", { code: "parse" });
+      }
+    }
+    if (!response.ok) {
+      throw new RequestError(body?.error ?? `Server returned HTTP ${response.status}.`, {
+        code: "http",
+        status: response.status,
+      });
+    }
+    if (!body || typeof body !== "object") {
+      throw new RequestError("The dashboard server returned an empty response.", { code: "parse" });
+    }
     return body;
   } catch (error) {
-    if (timedOut) throw new Error("Request timed out. Click refresh to try again.");
+    if (timedOut) {
+      throw new RequestError(`Timed out after ${Math.round(timeoutMs / 1000)}s.`, { code: "timeout" });
+    }
     throw error;
   } finally {
     clearTimeout(timer);
@@ -175,12 +347,12 @@ async function fetchJsonWithTimeout(url, parentSignal, options = {}) {
 async function fetchPeriod(days, { force = false, signal, epoch = cacheEpoch } = {}) {
   const startedAt = Date.now();
   const startedLimitsVersion = limitsVersion;
-  const query = new URLSearchParams({ ...windowBounds(days), timeZone });
+  const query = new URLSearchParams({ ...windowBounds(days), days: String(days), timeZone });
   if (force) query.set("refresh", "1");
-  const raw = await fetchJsonWithTimeout(`/api/dashboard?${query}`, signal);
+  const raw = await fetchJsonWithTimeout(`/api/dashboard?${query}`, signal, { timeoutMs: USAGE_TIMEOUT_MS });
   // Never let an older in-flight dashboard response revert a newer renewal save.
-  const body = startedLimitsVersion !== limitsVersion && state.data?.limits
-    ? { ...raw, limits: state.data.limits }
+  const body = startedLimitsVersion !== limitsVersion && state.limits
+    ? { ...raw, limits: state.limits }
     : raw;
   if (epoch === cacheEpoch) {
     const held = periodCache.get(days);
@@ -197,7 +369,8 @@ async function prefetchOtherPeriods() {
   prefetchController = controller;
   const epoch = cacheEpoch;
   try {
-    for (const days of [1, 7, 30, 90]) {
+    // Prefetch common short windows; 90d scans much more history and loads on demand.
+    for (const days of [1, 7, 30]) {
       if (controller.signal.aborted || epoch !== cacheEpoch) return;
       const held = periodCache.get(days);
       if (held && Date.now() - held.at < PERIOD_TTL_MS) continue;
@@ -214,34 +387,36 @@ async function prefetchOtherPeriods() {
 }
 
 function applyLimits(limits, { updateTimestamp = true } = {}) {
-  if (!state.data) return;
-  state.data = { ...state.data, limits };
+  state.limits = limits;
+  if (state.data) state.data = { ...state.data, limits };
   for (const [days, held] of periodCache) {
     periodCache.set(days, { ...held, data: { ...held.data, limits } });
   }
   if (updateTimestamp) lastLimitsAt = Date.now();
-  if (state.metric === "limits") renderNotices();
+  clearError("limits");
   renderLimits();
 }
 
 async function refreshLimits({ force = true, showLoading = true } = {}) {
-  if (!state.data) return load(force);
   const startedLimitsVersion = limitsVersion;
   if (showLoading) {
     const requestId = ++state.requestId;
     foregroundController?.abort();
-    backgroundLimitsController?.abort();
+    backgroundController?.abort();
     prefetchController?.abort();
+    state.bgRefreshing = false;
     const controller = new AbortController();
     foregroundController = controller;
     setLoading(true);
     try {
-      const body = await fetchJsonWithTimeout(`/api/limits${force ? "?refresh=1" : ""}`, controller.signal);
+      const body = await fetchJsonWithTimeout(`/api/limits${force ? "?refresh=1" : ""}`, controller.signal, {
+        timeoutMs: LIMITS_TIMEOUT_MS,
+      });
       if (requestId !== state.requestId || startedLimitsVersion !== limitsVersion) return;
       applyLimits(body.limits);
     } catch (error) {
       if (requestId !== state.requestId || controller.signal.aborted) return;
-      $("notices").innerHTML = `<p class="notice error">${escapeHtml(error.message)}</p>`;
+      recordError(error, { view: "limits" });
     } finally {
       if (requestId === state.requestId) {
         foregroundController = null;
@@ -250,19 +425,56 @@ async function refreshLimits({ force = true, showLoading = true } = {}) {
     }
     return;
   }
-  if (state.loading) return;
-  backgroundLimitsController?.abort();
+  if (state.loading || state.bgRefreshing) return;
+  backgroundController?.abort();
   const controller = new AbortController();
-  backgroundLimitsController = controller;
+  backgroundController = controller;
+  state.bgRefreshing = true;
   const requestId = state.requestId;
   try {
-    const body = await fetchJsonWithTimeout(`/api/limits${force ? "?refresh=1" : ""}`, controller.signal);
+    const body = await fetchJsonWithTimeout(`/api/limits${force ? "?refresh=1" : ""}`, controller.signal, {
+      timeoutMs: LIMITS_TIMEOUT_MS,
+    });
     if (controller.signal.aborted || requestId !== state.requestId || startedLimitsVersion !== limitsVersion) return;
     applyLimits(body.limits);
-  } catch {
-    // Silent background poll; manual refresh surfaces errors.
+  } catch (error) {
+    if (controller.signal.aborted || requestId !== state.requestId) return;
+    if (state.metric === "limits") recordError(error, { view: "limits" });
   } finally {
-    if (backgroundLimitsController === controller) backgroundLimitsController = null;
+    if (backgroundController === controller) {
+      backgroundController = null;
+      state.bgRefreshing = false;
+      syncAutoRefreshStatus();
+    }
+  }
+}
+
+async function refreshUsageInBackground({ force = false } = {}) {
+  if (state.loading || state.bgRefreshing || state.metric === "limits") return;
+  backgroundController?.abort();
+  const controller = new AbortController();
+  backgroundController = controller;
+  state.bgRefreshing = true;
+  const requestId = state.requestId;
+  const days = state.days;
+  const epoch = cacheEpoch;
+  try {
+    const body = await fetchPeriod(days, { force, signal: controller.signal, epoch });
+    if (controller.signal.aborted || requestId !== state.requestId || days !== state.days) return;
+    state.data = body;
+    state.limits = body.limits ?? state.limits;
+    lastUsageAt = Date.now();
+    clearError("usage");
+    render();
+  } catch (error) {
+    if (controller.signal.aborted || requestId !== state.requestId) return;
+    if (state.metric !== "limits") recordError(error, { view: "usage" });
+  } finally {
+    if (backgroundController === controller) {
+      backgroundController = null;
+      state.bgRefreshing = false;
+      syncAutoRefreshStatus();
+    }
   }
 }
 
@@ -270,17 +482,20 @@ async function load(force = false) {
   const requestId = ++state.requestId;
   const days = state.days;
   foregroundController?.abort();
+  backgroundController?.abort();
   prefetchController?.abort();
+  state.bgRefreshing = false;
   if (force) {
-    backgroundLimitsController?.abort();
     cacheEpoch += 1;
     periodCache.clear();
   }
   const held = periodCache.get(days);
   if (held) {
     state.data = held.data;
+    if (held.data.limits) state.limits = held.data.limits;
     if (Date.now() - held.at < PERIOD_TTL_MS) {
       foregroundController = null;
+      clearError("usage");
       setLoading(false);
       render();
       prefetchOtherPeriods();
@@ -296,16 +511,78 @@ async function load(force = false) {
     const body = await fetchPeriod(days, { force, signal: controller.signal, epoch });
     if (requestId !== state.requestId) return;
     state.data = body;
+    state.limits = body.limits ?? state.limits;
+    lastUsageAt = Date.now();
+    clearError("usage");
     render();
     prefetchOtherPeriods();
   } catch (error) {
     if (requestId !== state.requestId || controller.signal.aborted) return;
-    $("notices").innerHTML = `<p class="notice error">${escapeHtml(error.message)}</p>`;
+    recordError(error, { view: "usage" });
   } finally {
     if (requestId === state.requestId) {
       foregroundController = null;
       setLoading(false);
     }
+  }
+}
+
+function retryActiveView({ resetBackoff = true } = {}) {
+  if (resetBackoff) {
+    state.retryAttempt = 0;
+    state.nextRetryAt = null;
+  }
+  if (state.metric === "limits") {
+    refreshLimits({ force: true, showLoading: true });
+  } else {
+    load(true);
+  }
+}
+
+function retryCountdownText() {
+  if (!state.autoRefresh) return "Auto-refresh paused";
+  if (state.loading || state.bgRefreshing) return "Retrying…";
+  if (!state.nextRetryAt) return "";
+  const secs = Math.max(1, Math.ceil((state.nextRetryAt - Date.now()) / 1000));
+  return `Retrying in ${secs}s…`;
+}
+
+function syncAutoRefreshStatus() {
+  const btn = $("autoRefresh");
+  const label = $("autoRefreshLabel");
+  if (!btn || !label) return;
+  const view = activeView();
+  const hasViewError = state.error && (state.error.view === view || state.error.view === "global");
+  btn.setAttribute("aria-pressed", String(state.autoRefresh));
+  if (!state.autoRefresh) {
+    btn.dataset.status = "paused";
+    label.textContent = "Paused";
+    btn.setAttribute("aria-label", "Auto-refresh paused. Click to resume");
+    btn.title = "Auto-refresh is paused. Click to enable automatic refreshes.";
+  } else if (hasViewError && state.nextRetryAt) {
+    const secs = Math.max(1, Math.ceil((state.nextRetryAt - Date.now()) / 1000));
+    btn.dataset.status = "retrying";
+    label.textContent = `Retry ${secs}s`;
+    btn.setAttribute("aria-label", `Auto-refresh retrying in ${secs} seconds`);
+    btn.title = `Retrying automatically in ${secs}s. Click to pause auto-refresh.`;
+  } else if (hasViewError) {
+    btn.dataset.status = "error";
+    label.textContent = "Error";
+    btn.setAttribute("aria-label", "Auto-refresh enabled, last refresh failed");
+    btn.title = "Last refresh failed. Click to pause auto-refresh.";
+  } else {
+    btn.dataset.status = "ok";
+    label.textContent = "Auto";
+    const lastAt = view === "limits" ? lastLimitsAt : lastUsageAt;
+    const intervalLabel = view === "limits" ? "every 1m" : "every 2m";
+    btn.setAttribute("aria-label", `Auto-refresh enabled (${intervalLabel})`);
+    btn.title = lastAt
+      ? `Auto-refresh ${intervalLabel} · updated ${ago(new Date(lastAt).toISOString(), Date.now())}. Click to pause.`
+      : `Auto-refresh ${intervalLabel}. Click to pause.`;
+  }
+  const countdown = retryCountdownText();
+  for (const el of document.querySelectorAll(".retry-countdown")) {
+    el.textContent = countdown;
   }
 }
 
@@ -316,32 +593,299 @@ function syncControls() {
   for (const button of document.querySelectorAll("[data-metric]")) {
     button.setAttribute("aria-pressed", String(button.dataset.metric === state.metric));
   }
+  const isCloudflare = state.mode === "cloudflare";
+  const authed = !isCloudflare || state.authenticated;
+  $("crumbRoot").textContent = isCloudflare ? "Cloudflare" : "Local";
+  $("authView").hidden = authed;
+  $("metricGroup").hidden = !authed;
+  $("autoRefresh").hidden = !authed;
+  $("refresh").hidden = !authed;
+  $("accessBtn").hidden = !(isCloudflare && state.authenticated);
+  $("accessBtn").setAttribute("aria-pressed", String(state.accessOpen));
+
+  if (!authed) {
+    $("periodGroup").hidden = true;
+    $("windowLabel").hidden = true;
+    $("crumbTitle").textContent = state.configured ? "Sign in" : "Setup";
+    $("accessView").hidden = true;
+    $("errorView").hidden = true;
+    $("usageView").hidden = true;
+    $("limitsView").hidden = true;
+    return;
+  }
+  if (state.accessOpen) {
+    $("periodGroup").hidden = true;
+    $("windowLabel").hidden = true;
+    $("crumbTitle").textContent = "Access";
+    $("accessView").hidden = false;
+    $("errorView").hidden = true;
+    $("usageView").hidden = true;
+    $("limitsView").hidden = true;
+    $("refresh").setAttribute("aria-busy", String(state.accessLoading));
+    $("refresh").disabled = state.accessLoading;
+    $("refresh").setAttribute("aria-label", "Refresh access status");
+    syncAutoRefreshStatus();
+    return;
+  }
   const limits = state.metric === "limits";
+  const hasData = hasActiveViewData();
+  const showErrorPage = !hasData && Boolean((state.error && (state.error.view === activeView() || state.error.view === "global")) || state.loading);
+  $("accessView").hidden = true;
   $("periodGroup").hidden = limits;
-  $("windowLabel").hidden = limits;
+  $("windowLabel").hidden = limits || !state.data;
   $("crumbTitle").textContent = limits ? "Limits" : "Usage";
-  $("usageView").hidden = limits;
-  $("limitsView").hidden = !limits;
+  $("errorView").hidden = !showErrorPage;
+  $("usageView").hidden = limits || showErrorPage;
+  $("limitsView").hidden = !limits || showErrorPage;
   $("refresh").setAttribute("aria-busy", String(state.loading));
   $("refresh").disabled = state.loading;
   $("refresh").setAttribute("aria-label", limits ? "Refresh limits" : "Refresh usage");
+  syncAutoRefreshStatus();
+}
+
+function renderAuthView() {
+  const host = $("authView");
+  if (!host) return;
+  if (state.mode !== "cloudflare" || state.authenticated) {
+    host.innerHTML = "";
+    return;
+  }
+  const errHtml = state.authError ? `<p class="auth-error" role="alert">${escapeHtml(state.authError)}</p>` : "";
+  const disabled = state.authBusy ? " disabled" : "";
+  if (!state.configured) {
+    host.innerHTML = `<section class="auth-card">
+      <h1>Complete owner setup</h1>
+      <p>Set your owner passphrase using your one-time <code>SETUP_TOKEN</code> Worker secret, or configure <code>OWNER_PASSPHRASE_HASH</code> via <code>npm run cf:hash-passphrase</code>.</p>
+      <form class="auth-form" data-auth-setup-form>
+        <label class="auth-field">
+          <span>Setup token</span>
+          <input type="password" name="setupToken" autocomplete="off" required${disabled}>
+        </label>
+        <label class="auth-field">
+          <span>New owner passphrase (min 12 chars)</span>
+          <input type="password" name="passphrase" minlength="12" autocomplete="new-password" required${disabled}>
+        </label>
+        ${errHtml}
+        <button type="submit" class="btn-small primary"${disabled}>${state.authBusy ? "Saving…" : "Save owner passphrase"}</button>
+      </form>
+    </section>`;
+    return;
+  }
+  host.innerHTML = `<section class="auth-card">
+    <h1>Sign in to Usage Dashboard</h1>
+    <p>Private self-hosted dashboard. Only the owner can view usage and manage sync or agent tokens.</p>
+    <form class="auth-form" data-auth-login-form>
+      <label class="auth-field">
+        <span>Owner passphrase</span>
+        <input type="password" name="passphrase" autocomplete="current-password" required autofocus${disabled}>
+      </label>
+      ${errHtml}
+      <button type="submit" class="btn-small primary"${disabled}>${state.authBusy ? "Signing in…" : "Sign in"}</button>
+    </form>
+  </section>`;
+}
+
+async function loadAccessPanel() {
+  if (state.mode !== "cloudflare" || !state.authenticated) return;
+  state.accessLoading = true;
+  syncControls();
+  renderAccessView();
+  try {
+    const [tokensRes, machinesRes] = await Promise.all([
+      fetchJsonWithTimeout("/api/tokens", null, { timeoutMs: LIMITS_TIMEOUT_MS }),
+      fetchJsonWithTimeout("/api/machines", null, { timeoutMs: LIMITS_TIMEOUT_MS }),
+    ]);
+    state.tokens = tokensRes.tokens ?? [];
+    state.machines = machinesRes.machines ?? [];
+    clearError("global");
+  } catch (error) {
+    recordError(error, { view: "global", scheduleAutoRetry: false });
+  } finally {
+    state.accessLoading = false;
+    syncControls();
+    renderAccessView();
+  }
+}
+
+function renderAccessView() {
+  const host = $("accessView");
+  if (!host || !state.accessOpen) return;
+  const origin = window.location.origin;
+  const reveal = state.newToken ? (() => {
+    const cmd = state.newToken.scope === "sync"
+      ? `node src/sync.js configure --url "${origin}"`
+      : `node skills/usage-limits/scripts/usage-limits.mjs configure --url "${origin}"`;
+    return `<div class="token-reveal" role="status">
+      <strong>Token created (shown once — copy it now):</strong>
+      <code>${escapeHtml(state.newToken.token)}</code>
+      <span class="muted">Configure client:</span>
+      <code>${escapeHtml(cmd)}</code>
+      <div class="token-reveal-actions">
+        <button type="button" class="btn-small primary" data-copy-token>Copy token</button>
+        <button type="button" class="btn-small" data-dismiss-new-token>Done</button>
+      </div>
+    </div>`;
+  })() : "";
+
+  const tokenRows = state.tokens.map((tok) => {
+    const revoked = Boolean(tok.revoked_at);
+    const scopeClass = tok.scope === "sync" ? "sync" : "read";
+    const lastUsed = tok.last_used_at ? ago(tok.last_used_at, Date.now()) : "never";
+    return `<tr>
+      <td class="left fg">${escapeHtml(tok.name)}</td>
+      <td><span class="scope-pill ${scopeClass}">${escapeHtml(tok.scope)}</span></td>
+      <td class="figure">${escapeHtml(tok.token_prefix)}…</td>
+      <td class="hide-sm">${escapeHtml(lastUsed)}</td>
+      <td>${revoked ? '<span class="muted">Revoked</span>' : `<button type="button" class="btn-small danger" data-revoke-token="${escapeHtml(tok.id)}">Revoke</button>`}</td>
+    </tr>`;
+  }).join("");
+
+  const machineRows = state.machines.map((m) => `<tr>
+    <td class="left fg">${escapeHtml(m.label)}</td>
+    <td class="hide-sm">${escapeHtml(m.platform ?? "—")}</td>
+    <td class="figure">${m.last_limits_at ? escapeHtml(ago(m.last_limits_at, Date.now())) : "—"}</td>
+    <td class="figure">${m.last_usage_at ? escapeHtml(ago(m.last_usage_at, Date.now())) : "—"}</td>
+    <td><button type="button" class="btn-small danger" data-delete-machine="${escapeHtml(m.id)}">Remove</button></td>
+  </tr>`).join("");
+
+  host.innerHTML = `
+    <section class="access-card">
+      <div class="section-head">
+        <h2>Scoped API tokens</h2>
+        <div class="error-banner-actions">
+          <button type="button" class="btn-small" data-close-access>Back to dashboard</button>
+          <button type="button" class="btn-small danger" data-logout>Sign out</button>
+        </div>
+      </div>
+      <p class="muted" style="margin:0;font-size:12px">Create least-privilege tokens: <code>sync</code> can only push snapshots from your machine; <code>limits:read</code> lets AI agents check limits without seeing usage history or modifying data.</p>
+      <form class="access-form" data-create-token-form>
+        <label class="auth-field">
+          <span>Token name</span>
+          <input type="text" name="name" placeholder="e.g. Mac Studio sync or Agent skill" maxlength="64" required>
+        </label>
+        <label class="auth-field">
+          <span>Scope</span>
+          <select name="scope">
+            <option value="sync">sync (push snapshots only)</option>
+            <option value="limits:read">limits:read (agent skill — limits only)</option>
+            <option value="usage:read">usage:read (limits + usage summary)</option>
+          </select>
+        </label>
+        <button type="submit" class="btn-small primary">Create token</button>
+      </form>
+      ${reveal}
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th class="left">Name</th><th>Scope</th><th>Prefix</th><th class="hide-sm">Last used</th><th></th></tr></thead>
+          <tbody>${tokenRows || '<tr class="empty-row"><td colspan="5">No API tokens created yet.</td></tr>'}</tbody>
+        </table>
+      </div>
+    </section>
+    <section class="access-card">
+      <div class="section-head">
+        <h2>Synced machines</h2>
+        <span class="account-meta">${state.machines.length} connected</span>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th class="left">Machine</th><th class="hide-sm">Platform</th><th>Limits sync</th><th>Usage sync</th><th></th></tr></thead>
+          <tbody>${machineRows || '<tr class="empty-row"><td colspan="5">No machines synced yet. Create a <code>sync</code> token above and run <code>node src/sync.js configure</code>.</td></tr>'}</tbody>
+        </table>
+      </div>
+    </section>
+  `;
+}
+
+const alertIcon = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/></svg>';
+const clockIcon = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>';
+
+function renderErrorView() {
+  const host = $("errorView");
+  if (!host) return;
+  const view = activeView();
+  if (hasActiveViewData()) {
+    host.innerHTML = "";
+    return;
+  }
+  const err = state.error && (state.error.view === view || state.error.view === "global") ? state.error : null;
+  if (state.loading && !err) {
+    host.innerHTML = `<section class="loading-page" role="status">
+      <span class="loading-spinner" aria-hidden="true"></span>
+      <span>${view === "limits" ? "Loading provider limits…" : "Loading usage data…"}</span>
+    </section>`;
+    return;
+  }
+  if (!err) {
+    host.innerHTML = "";
+    return;
+  }
+  const icon = err.code === "timeout" ? clockIcon : alertIcon;
+  const badgeClass = err.code === "timeout" ? "error-page-badge warn" : "error-page-badge";
+  const countdown = retryCountdownText();
+  const switchBtn = view === "usage"
+    ? '<button type="button" class="btn-small" data-switch-metric="limits">Open Limits</button>'
+    : '<button type="button" class="btn-small" data-switch-metric="cost">Open Usage</button>';
+  host.innerHTML = `<section class="error-page" role="alert">
+    <span class="${badgeClass}">${icon}</span>
+    <h1>${escapeHtml(err.title)}</h1>
+    <p class="error-page-message">${escapeHtml(err.message)}</p>
+    ${err.detail ? `<p class="error-page-detail">${escapeHtml(err.detail)}</p>` : ""}
+    <div class="error-page-meta">
+      <span>Last attempt: ${escapeHtml(timeShort.format(new Date(err.at)))}</span>
+      ${state.retryAttempt > 1 ? `<span>Attempt ${state.retryAttempt}</span>` : ""}
+      <span class="retry-countdown">${escapeHtml(countdown)}</span>
+    </div>
+    <div class="error-page-actions">
+      <button type="button" class="btn-small primary" data-retry${state.loading ? " disabled" : ""}>${state.loading ? "Retrying…" : "Retry now"}</button>
+      ${switchBtn}
+      ${!state.autoRefresh ? '<button type="button" class="btn-small" data-enable-auto-refresh>Resume auto-refresh</button>' : ""}
+    </div>
+  </section>`;
 }
 
 function renderNotices() {
-  const data = state.data;
-  if (!data) return;
-  const problems = data.sources.filter((source) => source.status !== "ok" && source.message);
-  $("notices").innerHTML = problems.map((source) => `<p class="notice">${escapeHtml(source.label)}: ${escapeHtml(source.message)}</p>`).join("");
+  const parts = [];
+  const view = activeView();
+  const err = state.error && !state.error.dismissed && (state.error.view === view || state.error.view === "global")
+    ? state.error
+    : null;
+  if (err && hasActiveViewData()) {
+    const countdown = retryCountdownText();
+    parts.push(`<div class="error-banner" role="alert">
+      <div class="error-banner-body">
+        <span class="error-banner-icon">${err.code === "timeout" ? clockIcon : alertIcon}</span>
+        <div class="error-banner-text">
+          <span class="error-banner-title">${escapeHtml(err.title)} — ${escapeHtml(err.message)}</span>
+          <span class="error-banner-sub">Showing last loaded data · <span class="retry-countdown">${escapeHtml(countdown)}</span></span>
+        </div>
+      </div>
+      <div class="error-banner-actions">
+        <button type="button" class="btn-small primary" data-retry${state.loading ? " disabled" : ""}>Retry</button>
+        <button type="button" class="btn-small" data-dismiss-error>Dismiss</button>
+      </div>
+    </div>`);
+  }
+  if (view === "usage" && state.data) {
+    const problems = state.data.sources.filter((source) => source.status !== "ok" && source.message);
+    for (const source of problems) {
+      parts.push(`<p class="notice">${escapeHtml(source.label)}: ${escapeHtml(source.message)}</p>`);
+    }
+  }
+  $("notices").innerHTML = parts.join("");
 }
 
 function render() {
-  const data = state.data;
-  if (!data) return;
-  const { meta } = data;
-  $("windowLabel").textContent = `${dateTime.format(new Date(meta.sinceMs))} – ${dateTime.format(new Date(meta.untilMs))}`;
+  if (state.data) {
+    const { meta } = state.data;
+    $("windowLabel").textContent = `${dateTime.format(new Date(meta.sinceMs))} – ${dateTime.format(new Date(meta.untilMs))}`;
+    renderUsage();
+  }
+  if (state.limits !== null) {
+    renderLimits();
+  }
+  syncControls();
   renderNotices();
-  renderUsage();
-  renderLimits();
+  renderErrorView();
 }
 
 /* ---------- Usage ---------- */
@@ -385,6 +929,7 @@ function buildChartSeries(providers, metric) {
 
 function renderUsage() {
   const data = state.data;
+  if (!data) return;
   const metric = state.metric === "tokens" ? "tokens" : "cost";
   const value = (row) => (metric === "tokens" ? row.totalTokens : row.costUsd);
   const summary = data.summary;
@@ -1104,13 +1649,14 @@ async function saveRenewal(accountId, { date, cadence }) {
   const saveId = ++renewalSaveId;
   state.savingRenewal = true;
   prefetchController?.abort();
-  backgroundLimitsController?.abort();
+  backgroundController?.abort();
   renderLimits();
   try {
     const body = await fetchJsonWithTimeout("/api/renewals", null, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ accountId, date, cadence }),
+      timeoutMs: LIMITS_TIMEOUT_MS,
     });
     if (saveId !== renewalSaveId) return;
     limitsVersion += 1;
@@ -1121,7 +1667,7 @@ async function saveRenewal(accountId, { date, cadence }) {
     if (saveId !== renewalSaveId) return;
     state.savingRenewal = false;
     renderLimits();
-    $("notices").innerHTML = `<p class="notice error">${escapeHtml(error.message)}</p>`;
+    recordError(error, { view: "limits", scheduleAutoRetry: false });
   }
 }
 
@@ -1144,7 +1690,8 @@ function captureRenewalDraft() {
 
 function renderLimits() {
   const now = Date.now();
-  const accounts = state.data.limits;
+  const accounts = state.limits ?? state.data?.limits ?? null;
+  if (!accounts) return;
   if (accounts.length === 0) {
     $("limitsView").innerHTML = '<p class="muted">No provider reports limits.</p>';
     return;
@@ -1239,6 +1786,26 @@ document.addEventListener("focusout", hideTooltip);
 
 /* ---------- Controls ---------- */
 
+function switchMetric(metric) {
+  state.accessOpen = false;
+  state.metric = metric;
+  writePreference("metric", state.metric);
+  syncControls();
+  render();
+  if (state.mode === "cloudflare" && !state.authenticated) return;
+  if (state.metric === "limits") {
+    if (state.limits === null) {
+      refreshLimits({ force: false, showLoading: true });
+    } else if (!state.editingRenewal && Date.now() - lastLimitsAt >= LIMITS_POLL_MS) {
+      refreshLimits({ force: true, showLoading: false });
+    }
+  } else {
+    const held = periodCache.get(state.days);
+    if (!state.data || !held || Date.now() - held.at >= PERIOD_TTL_MS) load();
+    else prefetchOtherPeriods();
+  }
+}
+
 for (const button of document.querySelectorAll("[data-days]")) {
   button.addEventListener("click", () => {
     state.days = Number(button.dataset.days);
@@ -1247,21 +1814,7 @@ for (const button of document.querySelectorAll("[data-days]")) {
   });
 }
 for (const button of document.querySelectorAll("[data-metric]")) {
-  button.addEventListener("click", () => {
-    state.metric = button.dataset.metric;
-    writePreference("metric", state.metric);
-    syncControls();
-    render();
-    if (!state.data) {
-      if (!state.loading) load();
-    } else if (state.metric === "limits") {
-      if (!state.editingRenewal && Date.now() - lastLimitsAt >= PERIOD_TTL_MS) refreshLimits({ force: true, showLoading: true });
-    } else {
-      const held = periodCache.get(state.days);
-      if (!held || Date.now() - held.at >= PERIOD_TTL_MS) load();
-      else prefetchOtherPeriods();
-    }
-  });
+  button.addEventListener("click", () => switchMetric(button.dataset.metric));
 }
 $("usageView").addEventListener("click", (event) => {
   if (!(event.target instanceof Element)) return;
@@ -1397,17 +1950,216 @@ $("limitsView").addEventListener("submit", (event) => {
     cadence: String(data.get("cadence") ?? "monthly"),
   });
 });
-$("refresh").addEventListener("click", () => {
-  if (state.metric === "limits" && state.data) refreshLimits({ force: true, showLoading: true });
-  else load(true);
-});
-// Limits change while the page sits open: poll fresh limits once a minute while visible.
-setInterval(() => {
-  if (document.hidden || state.loading || !state.data || state.editingRenewal) return;
-  if (state.metric === "limits" && Date.now() - lastLimitsAt >= PERIOD_TTL_MS) {
-    refreshLimits({ force: true, showLoading: false });
+function handleErrorAction(event) {
+  if (!(event.target instanceof Element)) return;
+  if (event.target.closest("[data-retry]")) {
+    retryActiveView({ resetBackoff: true });
+    return;
   }
-}, 15000);
+  if (event.target.closest("[data-dismiss-error]")) {
+    if (state.error) {
+      state.error = { ...state.error, dismissed: true };
+      renderNotices();
+    }
+    return;
+  }
+  if (event.target.closest("[data-enable-auto-refresh]")) {
+    setAutoRefresh(true);
+    return;
+  }
+  const switchBtn = event.target.closest("[data-switch-metric]");
+  if (switchBtn) {
+    switchMetric(switchBtn.dataset.switchMetric);
+  }
+}
+
+function setAutoRefresh(enabled) {
+  state.autoRefresh = Boolean(enabled);
+  writePreference("autoRefresh", state.autoRefresh ? "1" : "0");
+  if (state.autoRefresh) {
+    const view = activeView();
+    const hasViewError = state.error && (state.error.view === view || state.error.view === "global");
+    if (hasViewError) {
+      retryActiveView({ resetBackoff: true });
+      return;
+    }
+  } else {
+    state.nextRetryAt = null;
+  }
+  syncAutoRefreshStatus();
+  renderNotices();
+  renderErrorView();
+}
+
+$("notices").addEventListener("click", handleErrorAction);
+$("errorView").addEventListener("click", handleErrorAction);
+$("autoRefresh").addEventListener("click", () => setAutoRefresh(!state.autoRefresh));
+$("accessBtn").addEventListener("click", () => {
+  state.accessOpen = !state.accessOpen;
+  if (!state.accessOpen) state.newToken = null;
+  syncControls();
+  if (state.accessOpen) loadAccessPanel();
+  else render();
+});
+$("refresh").addEventListener("click", () => {
+  if (state.accessOpen) loadAccessPanel();
+  else retryActiveView({ resetBackoff: true });
+});
+
+$("authView").addEventListener("submit", async (event) => {
+  if (!(event.target instanceof HTMLFormElement)) return;
+  const loginForm = event.target.closest("[data-auth-login-form]");
+  const setupForm = event.target.closest("[data-auth-setup-form]");
+  if (!loginForm && !setupForm) return;
+  event.preventDefault();
+  if (state.authBusy) return;
+  state.authBusy = true;
+  state.authError = null;
+  renderAuthView();
+  const data = new FormData(event.target);
+  try {
+    if (setupForm) {
+      await fetchJsonWithTimeout("/api/auth/setup", null, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          setupToken: String(data.get("setupToken") ?? ""),
+          passphrase: String(data.get("passphrase") ?? ""),
+        }),
+        timeoutMs: LIMITS_TIMEOUT_MS,
+      });
+      state.configured = true;
+      state.authError = null;
+    } else {
+      await fetchJsonWithTimeout("/api/auth/login", null, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ passphrase: String(data.get("passphrase") ?? "") }),
+        timeoutMs: LIMITS_TIMEOUT_MS,
+      });
+      state.authenticated = true;
+      state.authError = null;
+      syncControls();
+      renderAuthView();
+      if (state.metric === "limits") refreshLimits({ force: false, showLoading: true });
+      else load();
+    }
+  } catch (error) {
+    state.authError = error?.message || "Authentication failed.";
+  } finally {
+    state.authBusy = false;
+    syncControls();
+    renderAuthView();
+  }
+});
+
+$("accessView").addEventListener("click", async (event) => {
+  if (!(event.target instanceof Element)) return;
+  if (event.target.closest("[data-close-access]")) {
+    state.accessOpen = false;
+    state.newToken = null;
+    syncControls();
+    render();
+    return;
+  }
+  if (event.target.closest("[data-dismiss-new-token]")) {
+    state.newToken = null;
+    renderAccessView();
+    return;
+  }
+  if (event.target.closest("[data-copy-token]") && state.newToken?.token) {
+    try {
+      await navigator.clipboard.writeText(state.newToken.token);
+      const btn = event.target.closest("[data-copy-token]");
+      btn.textContent = "Copied";
+    } catch { /* clipboard unavailable */ }
+    return;
+  }
+  if (event.target.closest("[data-logout]")) {
+    try {
+      await fetchJsonWithTimeout("/api/auth/logout", null, { method: "POST", timeoutMs: LIMITS_TIMEOUT_MS });
+    } catch { /* ignore */ }
+    handleUnauthorized();
+    return;
+  }
+  const revokeBtn = event.target.closest("[data-revoke-token]");
+  if (revokeBtn) {
+    try {
+      await fetchJsonWithTimeout(`/api/tokens/${encodeURIComponent(revokeBtn.dataset.revokeToken)}`, null, {
+        method: "DELETE",
+        timeoutMs: LIMITS_TIMEOUT_MS,
+      });
+      loadAccessPanel();
+    } catch (error) {
+      recordError(error, { view: "global", scheduleAutoRetry: false });
+    }
+    return;
+  }
+  const delMachine = event.target.closest("[data-delete-machine]");
+  if (delMachine) {
+    try {
+      await fetchJsonWithTimeout(`/api/machines/${encodeURIComponent(delMachine.dataset.deleteMachine)}`, null, {
+        method: "DELETE",
+        timeoutMs: LIMITS_TIMEOUT_MS,
+      });
+      loadAccessPanel();
+    } catch (error) {
+      recordError(error, { view: "global", scheduleAutoRetry: false });
+    }
+  }
+});
+
+$("accessView").addEventListener("submit", async (event) => {
+  const form = event.target instanceof HTMLFormElement ? event.target.closest("[data-create-token-form]") : null;
+  if (!form) return;
+  event.preventDefault();
+  const data = new FormData(form);
+  try {
+    const res = await fetchJsonWithTimeout("/api/tokens", null, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: String(data.get("name") ?? "").trim(),
+        scope: String(data.get("scope") ?? "limits:read"),
+      }),
+      timeoutMs: LIMITS_TIMEOUT_MS,
+    });
+    state.newToken = { token: res.token, scope: res.meta?.scope ?? "limits:read" };
+    await loadAccessPanel();
+  } catch (error) {
+    recordError(error, { view: "global", scheduleAutoRetry: false });
+  }
+});
+
+// 1-second tick updates countdowns and triggers auto-refresh or error retries when visible.
+setInterval(() => {
+  if (state.mode === "cloudflare" && !state.authenticated) return;
+  syncAutoRefreshStatus();
+  if (document.hidden || !state.autoRefresh || state.loading || state.bgRefreshing || state.editingRenewal || state.accessOpen) return;
+  if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+  const now = Date.now();
+  const view = activeView();
+  const hasViewError = state.error && (state.error.view === view || state.error.view === "global");
+  if (hasViewError && state.nextRetryAt && now >= state.nextRetryAt) {
+    state.nextRetryAt = null;
+    if (view === "limits") {
+      refreshLimits({ force: true, showLoading: !hasActiveViewData() });
+    } else if (hasActiveViewData()) {
+      refreshUsageInBackground({ force: true });
+    } else {
+      load(true);
+    }
+    return;
+  }
+  if (view === "limits") {
+    if (state.limits !== null && now - lastLimitsAt >= LIMITS_POLL_MS) {
+      refreshLimits({ force: true, showLoading: false });
+    }
+  } else if (state.data !== null && now - lastUsageAt >= USAGE_POLL_MS) {
+    refreshUsageInBackground({ force: false });
+  }
+}, 1000);
+
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && state.editingRenewal && !state.savingRenewal) {
     state.editingRenewal = null;
@@ -1415,14 +2167,67 @@ document.addEventListener("keydown", (event) => {
   }
 });
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden || state.loading || !state.data) return;
-  if (state.metric === "limits") {
-    if (!state.editingRenewal && Date.now() - lastLimitsAt >= PERIOD_TTL_MS) refreshLimits({ force: true, showLoading: false });
+  if (document.hidden || state.loading || state.bgRefreshing) return;
+  if (state.mode === "cloudflare" && !state.authenticated) return;
+  syncAutoRefreshStatus();
+  if (!state.autoRefresh || state.accessOpen) return;
+  const view = activeView();
+  const hasViewError = state.error && (state.error.view === view || state.error.view === "global");
+  if (hasViewError) {
+    retryActiveView({ resetBackoff: true });
+    return;
+  }
+  if (view === "limits") {
+    if (!state.editingRenewal && (state.limits === null || Date.now() - lastLimitsAt >= LIMITS_POLL_MS)) {
+      refreshLimits({ force: true, showLoading: state.limits === null });
+    }
   } else {
     const held = periodCache.get(state.days);
-    if (!held || Date.now() - held.at >= PERIOD_TTL_MS) load();
+    if (!state.data) load();
+    else if (!held || Date.now() - held.at >= USAGE_POLL_MS) refreshUsageInBackground({ force: false });
+  }
+});
+window.addEventListener("online", () => {
+  if (state.mode === "cloudflare" && !state.authenticated) return;
+  if (state.autoRefresh && !state.loading) retryActiveView({ resetBackoff: true });
+  else syncAutoRefreshStatus();
+});
+window.addEventListener("offline", () => {
+  if (state.mode === "cloudflare" && !state.authenticated) return;
+  recordError(new TypeError("Network offline"), { view: activeView(), scheduleAutoRetry: false });
+});
+window.addEventListener("error", (event) => {
+  if (event.error) recordError(event.error, { view: "global", scheduleAutoRetry: false });
+});
+window.addEventListener("unhandledrejection", (event) => {
+  if (event.reason && event.reason?.name !== "AbortError") {
+    recordError(event.reason instanceof Error ? event.reason : new Error(String(event.reason)), {
+      view: "global",
+      scheduleAutoRetry: false,
+    });
   }
 });
 
-syncControls();
-load();
+async function boot() {
+  syncControls();
+  try {
+    const status = await fetchJsonWithTimeout("/api/auth/status", null, { timeoutMs: 10000 });
+    state.mode = status.mode === "cloudflare" ? "cloudflare" : "local";
+    state.configured = status.configured !== false;
+    state.authenticated = status.authenticated !== false;
+  } catch {
+    // Fall back to direct load so normal error page & auto-retry handle unreachable server.
+    state.mode = "local";
+    state.authenticated = true;
+  }
+  syncControls();
+  renderAuthView();
+  if (state.mode === "cloudflare" && !state.authenticated) return;
+  if (state.metric === "limits") {
+    refreshLimits({ force: false, showLoading: true });
+  } else {
+    load();
+  }
+}
+
+boot();

@@ -462,22 +462,201 @@ async function readMacKeychainSecret(service, account) {
 }
 
 async function readAntigravityToken(instanceId) {
-  const key = crypto.createHash("sha256").update(String(instanceId)).digest("hex");
-  const acpDir = path.join(config.t3Userdata, "providers", "antigravity", key, "antigravity-acp");
-  const cliTokenPath = path.join(acpDir, "antigravity-oauth-token");
+  const candidates = [];
+  if (instanceId) {
+    const key = crypto.createHash("sha256").update(String(instanceId)).digest("hex");
+    candidates.push(path.join(config.t3Userdata, "providers", "antigravity", key, "antigravity-acp", "antigravity-oauth-token"));
+  }
+  candidates.push(path.join(config.geminiHome, "antigravity-acp", "antigravity-oauth-token"));
+  candidates.push(path.join(config.geminiHome, "antigravity-cli", "antigravity-oauth-token"));
   let expiredFallback = null;
-  try {
-    if (fs.existsSync(cliTokenPath)) {
-      const parsed = parseAntigravityCliToken(fs.readFileSync(cliTokenPath, "utf8"));
-      if (parsed && !parsed.expired) return parsed;
-      if (parsed?.expired) expiredFallback = parsed;
+  for (const cliTokenPath of candidates) {
+    try {
+      if (fs.existsSync(cliTokenPath)) {
+        const parsed = parseAntigravityCliToken(fs.readFileSync(cliTokenPath, "utf8"));
+        if (parsed && !parsed.expired) return parsed;
+        if (parsed?.expired && !expiredFallback) expiredFallback = parsed;
+      }
+    } catch {
+      // Try next token location.
     }
-  } catch {
-    // Fall through to macOS Keychain.
   }
   const secret = await readMacKeychainSecret("gemini", "antigravity");
   if (!secret) return expiredFallback;
   return parseAntigravityCliToken(secret) ?? expiredFallback;
+}
+
+/* ---------- Standalone Claude Code & Codex CLI live limit readers ---------- */
+
+function mapCodexRateWindow(id, raw) {
+  if (!raw || typeof raw !== "object" || !Number.isFinite(raw.used_percent)) return null;
+  const mins = Number.isFinite(raw.window_minutes) ? raw.window_minutes : undefined;
+  const kind = mins !== undefined && mins >= 43200 ? "monthly" : mins !== undefined && mins >= 10080 ? "weekly" : "session";
+  const label = kind === "monthly" ? "Monthly" : kind === "weekly" ? "Weekly" : mins ? `${Math.round(mins / 60)}-hour` : "Session";
+  const resetsAt = Number.isFinite(raw.resets_at) && raw.resets_at > 0
+    ? new Date(raw.resets_at > 1e12 ? raw.resets_at : raw.resets_at * 1000).toISOString()
+    : undefined;
+  return {
+    id,
+    label,
+    kind,
+    usedPercent: clampPercent(raw.used_percent),
+    windowDurationMins: mins,
+    resetsAt,
+  };
+}
+
+export function readStandaloneCodexLimits() {
+  let names;
+  try {
+    names = fs.readdirSync(config.codexSessions, { recursive: true });
+  } catch {
+    return null;
+  }
+  const files = [];
+  for (const name of names) {
+    const str = String(name);
+    if (!str.endsWith(".jsonl")) continue;
+    const full = path.join(config.codexSessions, str);
+    try {
+      const st = fs.statSync(full);
+      if (st.isFile()) files.push({ file: full, mtimeMs: st.mtimeMs });
+    } catch {
+      // Ignore unreadable file.
+    }
+  }
+  if (files.length === 0) return null;
+  files.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  for (const entry of files.slice(0, 8)) {
+    let text;
+    try {
+      text = fs.readFileSync(entry.file, "utf8");
+    } catch {
+      continue;
+    }
+    const lines = text.split("\n");
+    for (let i = lines.length - 1; i >= 0; i -= 1) {
+      const line = lines[i];
+      if (!line || !line.includes('"rate_limits"')) continue;
+      let obj;
+      try {
+        obj = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      const rl = obj?.payload?.rate_limits;
+      if (!rl || typeof rl !== "object") continue;
+      const windows = [mapCodexRateWindow("primary", rl.primary), mapCodexRateWindow("secondary", rl.secondary)].filter(Boolean);
+      if (windows.length === 0) continue;
+      return {
+        id: "standalone:codex",
+        provider: "codex",
+        label: "Codex",
+        checkedAt: isoDate(obj.timestamp) ?? new Date(entry.mtimeMs).toISOString(),
+        windows,
+        unavailable: null,
+        externalUsage: { label: "Codex usage", url: "https://chatgpt.com/codex/settings/usage" },
+        source: "Codex CLI session",
+      };
+    }
+  }
+  return null;
+}
+
+async function readClaudeOAuthToken() {
+  const credFiles = [
+    path.join(config.claudeHome, ".credentials.json"),
+    path.join(config.home, ".claude", ".credentials.json"),
+  ];
+  for (const file of credFiles) {
+    const doc = readJson(file);
+    const token = doc?.claudeAiOauth?.accessToken ?? doc?.accessToken;
+    if (typeof token === "string" && token.trim()) return token.trim();
+  }
+  if (process.platform === "darwin") {
+    const raw = await readMacKeychainSecret("Claude Code-credentials", process.env.USER ?? "");
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw);
+        const token = parsed?.claudeAiOauth?.accessToken ?? parsed?.accessToken;
+        if (typeof token === "string" && token.trim()) return token.trim();
+      } catch {
+        // Ignore unparseable keychain blob.
+      }
+    }
+  }
+  return null;
+}
+
+function mapClaudeOAuthWindows(body) {
+  if (!body || typeof body !== "object") return [];
+  const specs = [
+    { key: "five_hour", label: "Session", kind: "session", minutes: 300 },
+    { key: "seven_day", label: "Weekly", kind: "weekly", minutes: 10080 },
+    { key: "seven_day_opus", label: "Weekly · Opus", kind: "weekly", minutes: 10080 },
+    { key: "seven_day_sonnet", label: "Weekly · Sonnet", kind: "weekly", minutes: 10080 },
+    { key: "seven_day_fable", label: "Weekly · Fable", kind: "weekly", minutes: 10080 },
+  ];
+  const windows = [];
+  for (const spec of specs) {
+    const entry = body[spec.key];
+    const util = entry?.utilization;
+    if (typeof util !== "number" || !Number.isFinite(util)) continue;
+    windows.push({
+      id: spec.key,
+      label: spec.label,
+      kind: spec.kind,
+      usedPercent: clampPercent(util),
+      windowDurationMins: spec.minutes,
+      resetsAt: isoDate(entry.resets_at),
+    });
+  }
+  return windows;
+}
+
+async function readStandaloneClaudeLimits() {
+  const token = await readClaudeOAuthToken();
+  if (!token) return null;
+  const externalUsage = { label: "Claude usage", url: "https://claude.ai/settings/usage" };
+  try {
+    const result = await fetchJson("https://api.anthropic.com/api/oauth/usage", {
+      Authorization: `Bearer ${token}`,
+      "anthropic-beta": "oauth-2025-04-20",
+      "User-Agent": "agent-gauge/1.0",
+    });
+    if ([401, 403].includes(result.status)) {
+      return {
+        id: "standalone:claude",
+        provider: "claude",
+        label: "Claude Code",
+        ...unavailable("Claude Code OAuth session expired. Run `claude` to refresh sign-in.", "unsupported"),
+        externalUsage,
+        source: "Claude Code OAuth API",
+      };
+    }
+    if (!result.ok) throw new Error(`Claude quota lookup failed (HTTP ${result.status}).`);
+    const windows = mapClaudeOAuthWindows(result.body);
+    if (windows.length === 0) throw new Error("Claude returned no quota windows.");
+    return {
+      id: "standalone:claude",
+      provider: "claude",
+      label: "Claude Code",
+      checkedAt: new Date().toISOString(),
+      windows,
+      unavailable: null,
+      externalUsage,
+      source: "Claude Code OAuth API",
+    };
+  } catch (error) {
+    return {
+      id: "standalone:claude",
+      provider: "claude",
+      label: "Claude Code",
+      ...unavailable(describeError(error, "Claude quota lookup failed.")),
+      externalUsage,
+      source: "Claude Code OAuth API",
+    };
+  }
 }
 
 async function readAntigravityFallbackAccount(account, settings) {
@@ -584,7 +763,7 @@ let forcedInFlight = null;
 let fetchGeneration = 0;
 
 export function knownLimitAccountIds() {
-  const ids = new Set(["zai-live", "kimi-live"]);
+  const ids = new Set(["zai-live", "kimi-live", "standalone:claude", "standalone:codex", "standalone:antigravity"]);
   for (const account of readT3Limits()) ids.add(account.id);
   return ids;
 }
@@ -646,8 +825,14 @@ function mergeLimits(custom, settings) {
     if (account.windows?.length) return account;
     return fallbacks.get(account.id) ?? account;
   });
+  const t3Providers = new Set(t3Accounts.map((a) => a.provider));
+  const extra = [...custom.accounts];
+  if (!t3Providers.has("codex")) {
+    const standaloneCodex = readStandaloneCodexLimits();
+    if (standaloneCodex) extra.push(standaloneCodex);
+  }
   const now = Date.now();
-  const merged = withLastGood([...t3Accounts, ...custom.accounts]).sort((a, b) => compareLimitAccounts(a, b, now));
+  const merged = withLastGood([...t3Accounts, ...extra]).sort((a, b) => compareLimitAccounts(a, b, now));
   return attachRenewals(merged, settings, readT3ProviderSecret);
 }
 
@@ -681,21 +866,41 @@ export async function readLimits(settings, force = false) {
 async function fetchCustomLimits(settings) {
   // A slow background refresh must not replace a newer forced one that finished first.
   const generation = ++fetchGeneration;
+  const t3Accounts = readT3Limits();
+  const t3Providers = new Set(t3Accounts.map((a) => a.provider));
+  const hasT3 = t3Accounts.length > 0 || fs.existsSync(config.t3Userdata);
   const missingAntigravity = config.liveLimits
-    ? readT3Limits().filter((account) => account.provider === "antigravity" && !account.windows?.length)
+    ? t3Accounts.filter((account) => account.provider === "antigravity" && !account.windows?.length)
     : [];
+  const needStandaloneClaude = config.liveLimits && !t3Providers.has("claude");
+  const needStandaloneAntigravity = config.liveLimits && !t3Providers.has("antigravity");
+
   let value;
   if (config.liveLimits) {
-    const [zai, kimi, ...antigravityResults] = await Promise.all([
+    const [zai, kimi, standaloneClaude, standaloneAntigravity, ...antigravityResults] = await Promise.all([
       readZaiLimits(settings),
       readKimiLimits(settings),
+      needStandaloneClaude ? readStandaloneClaudeLimits() : Promise.resolve(null),
+      needStandaloneAntigravity
+        ? readAntigravityFallbackAccount(
+            { id: "standalone:antigravity", provider: "antigravity", label: "Antigravity", instanceId: null },
+            settings,
+          )
+        : Promise.resolve(null),
       ...missingAntigravity.map((account) => readAntigravityFallbackAccount(account, settings)),
     ]);
     const antigravityFallbacks = new Map();
     missingAntigravity.forEach((account, index) => {
       antigravityFallbacks.set(account.id, antigravityResults[index] ?? null);
     });
-    value = { accounts: [zai, kimi], antigravityFallbacks };
+    const accounts = [];
+    // Always include Z.ai and Kimi when T3 is installed or when they returned live data / configured errors;
+    // on standalone non-T3 machines, skip unconfigured providers so users only see harnesses they use.
+    if (hasT3 || zai.windows?.length > 0 || zai.unavailable?.reason !== "unsupported") accounts.push(zai);
+    if (hasT3 || kimi.windows?.length > 0 || fs.existsSync(config.kimiHome)) accounts.push(kimi);
+    if (standaloneClaude) accounts.push(standaloneClaude);
+    if (standaloneAntigravity) accounts.push(standaloneAntigravity);
+    value = { accounts, antigravityFallbacks };
   } else {
     value = {
       accounts: [

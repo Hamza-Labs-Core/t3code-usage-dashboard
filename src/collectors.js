@@ -22,11 +22,40 @@ export function readT3Settings() {
   return readJson(path.join(config.t3Userdata, "settings.json"), {}) ?? {};
 }
 
+// Fallback per-token rates (USD/token) used when T3's usage-model-rates.json is absent.
+// T3's cached rate table always takes precedence when present.
+const FALLBACK_MODEL_RATES = {
+  "anthropic/claude-opus-4-6": { input_cost_per_token: 15e-6, output_cost_per_token: 75e-6, cache_read_input_token_cost: 1.5e-6, cache_creation_input_token_cost: 18.75e-6 },
+  "anthropic/claude-opus-4-5": { input_cost_per_token: 15e-6, output_cost_per_token: 75e-6, cache_read_input_token_cost: 1.5e-6, cache_creation_input_token_cost: 18.75e-6 },
+  "anthropic/claude-opus-5-5": { input_cost_per_token: 15e-6, output_cost_per_token: 75e-6, cache_read_input_token_cost: 1.5e-6, cache_creation_input_token_cost: 18.75e-6 },
+  "anthropic/claude-sonnet-4-6": { input_cost_per_token: 3e-6, output_cost_per_token: 15e-6, cache_read_input_token_cost: 0.3e-6, cache_creation_input_token_cost: 3.75e-6 },
+  "anthropic/claude-sonnet-4-5": { input_cost_per_token: 3e-6, output_cost_per_token: 15e-6, cache_read_input_token_cost: 0.3e-6, cache_creation_input_token_cost: 3.75e-6 },
+  "anthropic/claude-sonnet-5-5": { input_cost_per_token: 3e-6, output_cost_per_token: 15e-6, cache_read_input_token_cost: 0.3e-6, cache_creation_input_token_cost: 3.75e-6 },
+  "anthropic/claude-haiku-4-5": { input_cost_per_token: 1e-6, output_cost_per_token: 5e-6, cache_read_input_token_cost: 0.1e-6, cache_creation_input_token_cost: 1.25e-6 },
+  "anthropic/claude-haiku-5-5": { input_cost_per_token: 1e-6, output_cost_per_token: 5e-6, cache_read_input_token_cost: 0.1e-6, cache_creation_input_token_cost: 1.25e-6 },
+  "openai/gpt-5": { input_cost_per_token: 1.25e-6, output_cost_per_token: 10e-6, cache_read_input_token_cost: 0.125e-6 },
+  "openai/gpt-5-codex": { input_cost_per_token: 1.25e-6, output_cost_per_token: 10e-6, cache_read_input_token_cost: 0.125e-6 },
+  "openai/gpt-5.1-codex": { input_cost_per_token: 1.25e-6, output_cost_per_token: 10e-6, cache_read_input_token_cost: 0.125e-6 },
+  "openai/gpt-5.1-codex-mini": { input_cost_per_token: 0.25e-6, output_cost_per_token: 2e-6, cache_read_input_token_cost: 0.025e-6 },
+  "openai/gpt-5.2-codex": { input_cost_per_token: 1.75e-6, output_cost_per_token: 14e-6, cache_read_input_token_cost: 0.175e-6 },
+  "openai/gpt-5.3-codex": { input_cost_per_token: 1.75e-6, output_cost_per_token: 14e-6, cache_read_input_token_cost: 0.175e-6 },
+  "openai/gpt-5.4": { input_cost_per_token: 2.5e-6, output_cost_per_token: 15e-6, cache_read_input_token_cost: 0.25e-6 },
+  "openai/o3": { input_cost_per_token: 2e-6, output_cost_per_token: 8e-6, cache_read_input_token_cost: 0.5e-6 },
+  "openai/o4-mini": { input_cost_per_token: 1.1e-6, output_cost_per_token: 4.4e-6, cache_read_input_token_cost: 0.275e-6 },
+  "gemini/gemini-2.5-pro": { input_cost_per_token: 1.25e-6, output_cost_per_token: 10e-6, cache_read_input_token_cost: 0.125e-6 },
+  "gemini/gemini-2.5-flash": { input_cost_per_token: 0.3e-6, output_cost_per_token: 2.5e-6, cache_read_input_token_cost: 0.03e-6 },
+  "moonshot/kimi-k2": { input_cost_per_token: 0.6e-6, output_cost_per_token: 2.5e-6, cache_read_input_token_cost: 0.15e-6 },
+  "moonshot/kimi-k2.5": { input_cost_per_token: 0.6e-6, output_cost_per_token: 3e-6, cache_read_input_token_cost: 0.15e-6 },
+  "zai/glm-4.7": { input_cost_per_token: 0.6e-6, output_cost_per_token: 2.2e-6, cache_read_input_token_cost: 0.11e-6 },
+  "deepseek/deepseek-chat": { input_cost_per_token: 0.27e-6, output_cost_per_token: 1.1e-6, cache_read_input_token_cost: 0.07e-6 },
+};
+
 export function readPricing(settings) {
   const file = path.join(config.t3Userdata, "usage-model-rates.json");
   const cached = readJson(file, {});
+  const mergedDoc = { ...FALLBACK_MODEL_RATES, ...(cached?.document && typeof cached.document === "object" ? cached.document : {}) };
   return {
-    rates: parseRateTable(cached?.document),
+    rates: parseRateTable(mergedDoc),
     overrides: overrideRateTable(settings.usagePriceOverrides),
     aliases: resolveAliases(settings.usageModelAliases),
     modelFilter: settings.usageModelFilter,
@@ -230,9 +259,14 @@ export function readT3Usage(settings = {}, force = false) {
 
 const claudeTailMemo = new Map();
 let claudeListing = null;
+let unsavedClaudeMemo = null;
 const LISTING_TTL_MS = 15000;
 
 function readUnsavedClaudeUsage(scanned, dirs, savedAtMs, resolver, force = false) {
+  const memoKey = `${savedAtMs}:${resolver.signature}:${dirs.join("\0")}`;
+  if (!force && unsavedClaudeMemo?.key === memoKey && Date.now() - unsavedClaudeMemo.at < LISTING_TTL_MS) {
+    return unsavedClaudeMemo.records;
+  }
   const records = [];
   const live = new Set();
   for (const [file, scannedSize] of scanned) {
@@ -257,6 +291,7 @@ function readUnsavedClaudeUsage(scanned, dirs, savedAtMs, resolver, force = fals
     }
   }
   for (const file of claudeTailMemo.keys()) if (!live.has(file)) claudeTailMemo.delete(file);
+  unsavedClaudeMemo = { key: memoKey, at: Date.now(), records };
   return records;
 }
 
@@ -359,11 +394,12 @@ function decodeT3Usage(file, info, resolver) {
   if (!document || !Array.isArray(document.models) || !Array.isArray(document.sessions)) {
     return {
       records: [],
+      scannedFiles: new Set(),
       source: {
         id: "t3-cache",
-        label: "T3 supported providers",
-        status: "failed",
-        message: info ? "The T3 usage cache could not be decoded." : "T3 usage cache not found. Open T3 Usage once to populate it.",
+        label: "T3 Code",
+        status: info ? "failed" : "missing",
+        message: info ? "The T3 usage cache could not be decoded." : "T3 Code not detected; reading standalone harnesses directly.",
         updatedAt: info?.mtime.toISOString() ?? null,
       },
     };
@@ -371,6 +407,7 @@ function decodeT3Usage(file, info, resolver) {
   const records = [];
   const providers = {};
   const scanned = new Map();
+  const scannedFiles = new Set();
   const claudeDirs = Object.entries(document.sources ?? {})
     .filter(([key, value]) => key.startsWith("claude\0") && typeof value?.dir === "string")
     .map(([, value]) => value.dir);
@@ -381,6 +418,7 @@ function decodeT3Usage(file, info, resolver) {
       continue;
     }
     const provider = entry.p;
+    scannedFiles.add(realpathOrResolve(entryFile));
     if (provider === "claude" && Number.isFinite(entry.s)) scanned.set(entryFile, entry.s);
     const account = resolver?.resolve(provider, entryFile) ?? null;
     providers[provider] ??= { files: 0, records: 0 };
@@ -394,6 +432,7 @@ function decodeT3Usage(file, info, resolver) {
   return {
     records,
     scanned,
+    scannedFiles,
     claudeDirs,
     source: {
       id: "t3-cache",
@@ -437,6 +476,9 @@ function openCodeRateModel(model) {
   return undefined;
 }
 
+let t3StateMemo = null;
+const STATE_MEMO_TTL_MS = 15000;
+
 export function readT3StateUsage(settings, sinceMs = 0, { cachedProviders = new Set(), cacheMtimeMs = null } = {}) {
   const file = path.join(config.t3Userdata, "statev2.sqlite");
   const info = stat(file);
@@ -448,9 +490,35 @@ export function readT3StateUsage(settings, sinceMs = 0, { cachedProviders = new 
       ],
     };
   }
+  const wal = stat(`${file}-wal`);
+  const zaiInstances = zaiInstanceIds(settings);
+  const querySinceMs = Math.max(0, sinceMs - 36 * 3600000);
+  const stateKey = [
+    info.mtimeMs,
+    info.size,
+    wal?.mtimeMs ?? 0,
+    wal?.size ?? 0,
+    [...cachedProviders].sort().join(","),
+    cacheMtimeMs ?? "",
+    [...zaiInstances].sort().join(","),
+  ].join("|");
+  if (
+    t3StateMemo &&
+    t3StateMemo.key === stateKey &&
+    Date.now() - t3StateMemo.at < STATE_MEMO_TTL_MS &&
+    t3StateMemo.querySinceMs <= querySinceMs
+  ) {
+    return {
+      records: t3StateMemo.records.filter((r) => r.timestampMs >= querySinceMs),
+      sources: t3StateMemo.sources,
+    };
+  }
   let db;
   try {
     db = new DatabaseSync(file, { readOnly: true });
+    db.exec("PRAGMA busy_timeout = 3000;");
+    // Drive the join from provider_threads (small table) via CROSS JOIN so SQLite uses
+    // provider_turns(provider_thread_id, ordinal) instead of full-scanning the multi-GB turns table.
     const rows = db.prepare(`
       SELECT t.provider_turn_id AS turn_id,
              t.provider_thread_id AS session_id,
@@ -459,9 +527,9 @@ export function readT3StateUsage(settings, sinceMs = 0, { cachedProviders = new 
              r.payload_json AS run_json,
              th.driver AS driver,
              th.provider_instance_id AS instance_id
-      FROM orchestration_v2_projection_provider_turns t
-      JOIN orchestration_v2_projection_provider_threads th
-        ON th.provider_thread_id = t.provider_thread_id
+      FROM orchestration_v2_projection_provider_threads th
+      CROSS JOIN orchestration_v2_projection_provider_turns t
+        ON t.provider_thread_id = th.provider_thread_id
       LEFT JOIN orchestration_v2_projection_run_attempts a
         ON a.attempt_id = t.run_attempt_id
       LEFT JOIN orchestration_v2_projection_runs r
@@ -469,8 +537,7 @@ export function readT3StateUsage(settings, sinceMs = 0, { cachedProviders = new 
       WHERE th.driver IN ('acpRegistry', 'antigravity', 'opencode')
         AND json_extract(t.payload_json, '$.turnTokenUsage.usageStatus') IN ('complete', 'partial')
         AND COALESCE(t.completed_at, t.started_at) >= ?
-    `).all(new Date(Math.max(0, sinceMs - 36 * 3600000)).toISOString());
-    const zaiInstances = zaiInstanceIds(settings);
+    `).all(new Date(querySinceMs).toISOString());
     const records = [];
     const counts = {
       zai: { label: "Z.ai / GLM", records: 0, skipped: 0 },
@@ -544,6 +611,7 @@ export function readT3StateUsage(settings, sinceMs = 0, { cachedProviders = new 
         updatedAt: info.mtime.toISOString(),
         records: entry.records,
       }));
+    t3StateMemo = { key: stateKey, at: Date.now(), querySinceMs, records, sources };
     return { records, sources };
   } catch (error) {
     return {
@@ -652,6 +720,27 @@ async function readKimiFile(file, root, sinceMs, records) {
 
 // Kimi appends to its session logs; a file whose size and mtime are unchanged has the same records.
 const kimiFileMemo = new Map();
+const kimiInFlight = new Map();
+
+async function readKimiFileCached(file, root) {
+  const info = stat(file);
+  const key = info ? `${info.mtimeMs}:${info.size}` : null;
+  let held = kimiFileMemo.get(file);
+  if (key && held?.key === key) return held.records;
+  const flightKey = key ? `${file}\0${key}` : null;
+  if (flightKey && kimiInFlight.has(flightKey)) return kimiInFlight.get(flightKey);
+  const task = (async () => {
+    const parsed = [];
+    await readKimiFile(file, root, 0, parsed);
+    if (key) kimiFileMemo.set(file, { key, records: parsed });
+    return parsed;
+  })();
+  if (flightKey) {
+    kimiInFlight.set(flightKey, task);
+    task.finally(() => { if (kimiInFlight.get(flightKey) === task) kimiInFlight.delete(flightKey); }).catch(() => {});
+  }
+  return task;
+}
 
 export async function readKimiUsage(sinceMs) {
   const roots = [...new Set([config.kimiSessions, config.legacyKimiSessions])];
@@ -662,22 +751,18 @@ export async function readKimiUsage(sinceMs) {
   const errors = [...discoveryErrors];
   const listed = new Set(files);
   for (const held of kimiFileMemo.keys()) if (!listed.has(held) && !fs.existsSync(held)) kimiFileMemo.delete(held);
-  for (const file of files) {
-    const root = roots.find((candidate) => file.startsWith(candidate + path.sep)) ?? roots[0];
-    try {
-      const info = stat(file);
-      const key = info ? `${info.mtimeMs}:${info.size}` : null;
-      let held = kimiFileMemo.get(file);
-      if (!key || held?.key !== key) {
-        const parsed = [];
-        await readKimiFile(file, root, 0, parsed);
-        held = { key, records: parsed };
-        if (key) kimiFileMemo.set(file, held);
+  const CONCURRENCY = 8;
+  for (let start = 0; start < files.length; start += CONCURRENCY) {
+    const batch = files.slice(start, start + CONCURRENCY);
+    await Promise.all(batch.map(async (file) => {
+      const root = roots.find((candidate) => file.startsWith(candidate + path.sep)) ?? roots[0];
+      try {
+        const parsed = await readKimiFileCached(file, root);
+        for (const record of parsed) if (record.timestampMs >= sinceMs) records.push(record);
+      } catch (error) {
+        errors.push(`${path.basename(path.dirname(path.dirname(file)))}: ${safeError(error)}`);
       }
-      for (const record of held.records) if (record.timestampMs >= sinceMs) records.push(record);
-    } catch (error) {
-      errors.push(`${path.basename(path.dirname(path.dirname(file)))}: ${safeError(error)}`);
-    }
+    }));
   }
   const latest = files.map((file) => stat(file)?.mtimeMs ?? 0).sort((a, b) => b - a)[0] ?? 0;
   return {
@@ -691,5 +776,323 @@ export async function readKimiUsage(sinceMs) {
       files: files.length,
       records: records.length,
     },
+  };
+}
+
+/* ---------- Standalone multi-harness collectors (Claude Code, Codex CLI, OpenCode) ---------- */
+
+const standaloneClaudeMemo = new Map();
+const standaloneCodexMemo = new Map();
+let standaloneOpenCodeMemo = null;
+
+function listJsonlFiles(roots, sinceMs) {
+  const files = [];
+  const seen = new Set();
+  for (const root of roots) {
+    if (!root) continue;
+    let names;
+    try {
+      names = fs.readdirSync(root, { recursive: true });
+    } catch {
+      continue;
+    }
+    for (const name of names) {
+      const str = String(name);
+      if (!str.endsWith(".jsonl")) continue;
+      const full = realpathOrResolve(path.join(root, str));
+      if (seen.has(full)) continue;
+      const info = stat(full);
+      if (!info?.isFile() || info.mtimeMs < sinceMs - 36 * 3600000) continue;
+      seen.add(full);
+      files.push({ file: full, info });
+    }
+  }
+  return files;
+}
+
+export function readStandaloneClaudeUsage(sinceMs, settings = {}, { scannedFiles = new Set(), force = false } = {}) {
+  const resolver = buildAccountResolver(settings);
+  const roots = [config.claudeProjects];
+  const entries = listJsonlFiles(roots, sinceMs);
+  const records = [];
+  let filesRead = 0;
+  let latestMtime = 0;
+
+  for (const { file, info } of entries) {
+    if (scannedFiles.has(file)) continue;
+    filesRead += 1;
+    if (info.mtimeMs > latestMtime) latestMtime = info.mtimeMs;
+    const key = `${info.mtimeMs}:${info.size}`;
+    let parsed = !force ? standaloneClaudeMemo.get(file) : null;
+    if (!parsed || parsed.key !== key) {
+      const fileRecords = claudeTail(file, 0, info.size);
+      parsed = { key, records: fileRecords };
+      standaloneClaudeMemo.set(file, parsed);
+    }
+    const account = resolver.resolve("claude", file);
+    for (const record of parsed.records) {
+      if (record.timestampMs >= sinceMs) {
+        records.push(account ? { ...record, ...account } : record);
+      }
+    }
+  }
+
+  return {
+    records,
+    source: {
+      id: "claude-code",
+      label: "Claude Code",
+      status: filesRead > 0 ? "ok" : "missing",
+      message: filesRead === 0 ? "No standalone Claude Code logs outside cache." : null,
+      updatedAt: latestMtime > 0 ? new Date(latestMtime).toISOString() : null,
+      files: filesRead,
+      records: records.length,
+    },
+  };
+}
+
+function parseCodexFile(file) {
+  let text;
+  try {
+    text = fs.readFileSync(file, "utf8");
+  } catch {
+    return [];
+  }
+  const records = [];
+  let sessionId = path.basename(file, ".jsonl");
+  let currentModel = "";
+  let prevTotalTokens = -1;
+  let lineNumber = 0;
+
+  for (const line of text.split("\n")) {
+    lineNumber += 1;
+    if (!line || (!line.includes('"token_count"') && !line.includes('"turn_context"') && !line.includes('"session_meta"'))) continue;
+    let obj;
+    try {
+      obj = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (obj?.type === "session_meta" && typeof obj.payload?.id === "string") {
+      sessionId = obj.payload.id;
+      continue;
+    }
+    if (obj?.type === "turn_context" && typeof obj.payload?.model === "string" && obj.payload.model) {
+      currentModel = obj.payload.model;
+      continue;
+    }
+    if (obj?.type !== "event_msg" || obj.payload?.type !== "token_count") continue;
+    const info = obj.payload?.info;
+    const last = info?.last_token_usage;
+    const total = info?.total_token_usage;
+    if (!last || typeof last !== "object") continue;
+    const totalTokensSeen = tokenCount(total?.total_tokens);
+    if (totalTokensSeen > 0 && totalTokensSeen === prevTotalTokens) continue;
+    if (totalTokensSeen > 0) prevTotalTokens = totalTokensSeen;
+
+    const happenedAt = timestamp(obj.timestamp);
+    if (!happenedAt) continue;
+    const model = currentModel || "codex";
+    const input = tokenCount(last.input_tokens);
+    const cached = Math.min(input, tokenCount(last.cached_input_tokens));
+    const cacheWrite = tokenCount(last.cache_write_input_tokens);
+    const output = tokenCount(last.output_tokens);
+    const reasoning = tokenCount(last.reasoning_output_tokens);
+    if (input + output + cacheWrite === 0) continue;
+
+    records.push({
+      provider: "codex",
+      timestampMs: happenedAt,
+      model,
+      rateModel: model.includes("/") ? model : `openai/${model}`,
+      sessionId,
+      totals: {
+        uncachedInputTokens: Math.max(0, input - cached),
+        cachedInputTokens: cached,
+        cacheCreationTokens: cacheWrite,
+        outputTokens: output,
+        reasoningTokens: reasoning,
+      },
+      reportedCostUsd: null,
+      speed: "standard",
+      dedupeKey: `codex:${sessionId}:${lineNumber}:${totalTokensSeen || happenedAt}`,
+    });
+  }
+  return records;
+}
+
+export function readStandaloneCodexUsage(sinceMs, settings = {}, { scannedFiles = new Set(), force = false } = {}) {
+  const resolver = buildAccountResolver(settings);
+  const entries = listJsonlFiles([config.codexSessions], sinceMs);
+  const records = [];
+  let filesRead = 0;
+  let latestMtime = 0;
+
+  for (const { file, info } of entries) {
+    if (scannedFiles.has(file)) continue;
+    filesRead += 1;
+    if (info.mtimeMs > latestMtime) latestMtime = info.mtimeMs;
+    const key = `${info.mtimeMs}:${info.size}`;
+    let parsed = !force ? standaloneCodexMemo.get(file) : null;
+    if (!parsed || parsed.key !== key) {
+      parsed = { key, records: parseCodexFile(file) };
+      standaloneCodexMemo.set(file, parsed);
+    }
+    const account = resolver.resolve("codex", file);
+    for (const record of parsed.records) {
+      if (record.timestampMs >= sinceMs) {
+        records.push(account ? { ...record, ...account } : record);
+      }
+    }
+  }
+
+  return {
+    records,
+    source: {
+      id: "codex-cli",
+      label: "Codex CLI",
+      status: filesRead > 0 ? "ok" : "missing",
+      message: filesRead === 0 ? "No standalone Codex logs outside cache." : null,
+      updatedAt: latestMtime > 0 ? new Date(latestMtime).toISOString() : null,
+      files: filesRead,
+      records: records.length,
+    },
+  };
+}
+
+export function readStandaloneOpenCodeUsage(sinceMs, { cachedProviders = new Set(), cacheMtimeMs = null, force = false } = {}) {
+  const file = config.opencodeDb;
+  const info = stat(file);
+  if (!info) {
+    return {
+      records: [],
+      source: { id: "opencode-db", label: "OpenCode", status: "missing", message: "OpenCode database not found.", updatedAt: null },
+    };
+  }
+  // If T3 cache already includes OpenCode, only read messages created after the cache save.
+  const effectiveSinceMs = cachedProviders.has("opencode") && cacheMtimeMs ? Math.max(sinceMs, cacheMtimeMs + 1) : sinceMs;
+  const wal = stat(`${file}-wal`);
+  const key = `${info.mtimeMs}:${info.size}:${wal?.mtimeMs ?? 0}:${wal?.size ?? 0}`;
+  if (!force && standaloneOpenCodeMemo?.key === key && standaloneOpenCodeMemo.sinceMs <= effectiveSinceMs) {
+    const filtered = standaloneOpenCodeMemo.records.filter((r) => r.timestampMs >= effectiveSinceMs);
+    return { records: filtered, source: { ...standaloneOpenCodeMemo.source, records: filtered.length } };
+  }
+
+  let db;
+  try {
+    db = new DatabaseSync(file, { readOnly: true });
+    db.exec("PRAGMA busy_timeout = 3000;");
+    const hasTable = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_message'").get();
+    if (!hasTable) {
+      return {
+        records: [],
+        source: { id: "opencode-db", label: "OpenCode", status: "missing", message: "OpenCode session_message table not found.", updatedAt: info.mtime.toISOString() },
+      };
+    }
+    const rows = db
+      .prepare("SELECT id, session_id, time_created, data FROM session_message WHERE time_created >= ? ORDER BY time_created ASC")
+      .all(effectiveSinceMs);
+    const records = [];
+    for (const row of rows) {
+      if (typeof row.data !== "string" || !row.data.includes('"tokens"')) continue;
+      let d;
+      try {
+        d = JSON.parse(row.data);
+      } catch {
+        continue;
+      }
+      const tokens = d?.tokens;
+      if (!tokens || typeof tokens !== "object") continue;
+      const modelId = typeof d.model?.id === "string" ? d.model.id : typeof d.modelID === "string" ? d.modelID : "";
+      const providerId = typeof d.model?.providerID === "string" ? d.model.providerID : typeof d.providerID === "string" ? d.providerID : "";
+      if (!modelId) continue;
+      const fullModel = providerId ? `${providerId}/${modelId}` : modelId;
+      const input = tokenCount(tokens.input);
+      const output = tokenCount(tokens.output);
+      const reasoning = tokenCount(tokens.reasoning);
+      const cacheRead = tokenCount(tokens.cache?.read);
+      const cacheWrite = tokenCount(tokens.cache?.write);
+      if (input + output + cacheRead + cacheWrite === 0) continue;
+      const happenedAt = Number(row.time_created);
+      if (!Number.isFinite(happenedAt)) continue;
+
+      records.push({
+        provider: "opencode",
+        timestampMs: happenedAt,
+        model: fullModel,
+        rateModel: openCodeRateModel(fullModel),
+        sessionId: String(row.session_id ?? ""),
+        totals: {
+          uncachedInputTokens: input,
+          cachedInputTokens: cacheRead,
+          cacheCreationTokens: cacheWrite,
+          outputTokens: output,
+          reasoningTokens: reasoning,
+        },
+        reportedCostUsd: typeof d.cost === "number" && Number.isFinite(d.cost) && d.cost > 0 ? d.cost : null,
+        speed: "standard",
+        dedupeKey: `opencode:${row.id}`,
+      });
+    }
+    const source = {
+      id: "opencode-db",
+      label: "OpenCode",
+      status: "ok",
+      message: null,
+      updatedAt: info.mtime.toISOString(),
+      records: records.length,
+    };
+    standaloneOpenCodeMemo = { key, sinceMs: effectiveSinceMs, records, source };
+    return { records, source };
+  } catch (error) {
+    return {
+      records: [],
+      source: { id: "opencode-db", label: "OpenCode", status: "failed", message: safeError(error), updatedAt: info.mtime.toISOString() },
+    };
+  } finally {
+    db?.close();
+  }
+}
+
+export async function collectAllUsage(settings, sinceMs, force = false) {
+  const t3 = readT3Usage(settings, force);
+  const hasT3Cache = t3.source?.status === "ok" || t3.source?.status === "partial";
+  const cachedProviders = new Set(
+    Object.entries(t3.source?.providers ?? {})
+      .filter(([, counts]) => (counts?.records ?? 0) > 0)
+      .map(([provider]) => provider),
+  );
+  const scannedFiles = t3.scannedFiles ?? new Set();
+  const t3State = readT3StateUsage(settings, sinceMs, { cachedProviders, cacheMtimeMs: t3.cacheMtimeMs });
+  const standaloneClaude = readStandaloneClaudeUsage(sinceMs, settings, { scannedFiles, force });
+  const standaloneCodex = readStandaloneCodexUsage(sinceMs, settings, { scannedFiles, force });
+  const standaloneOpenCode = readStandaloneOpenCodeUsage(sinceMs, {
+    cachedProviders,
+    cacheMtimeMs: t3.cacheMtimeMs,
+    force,
+  });
+  const kimi = await readKimiUsage(sinceMs);
+
+  const sources = [
+    ...(hasT3Cache ? [t3.source] : []),
+    ...t3State.sources.filter((s) => s.status !== "missing" || hasT3Cache),
+    ...(standaloneClaude.records.length > 0 || !hasT3Cache ? [standaloneClaude.source] : []),
+    ...(standaloneCodex.records.length > 0 || !hasT3Cache ? [standaloneCodex.source] : []),
+    ...(standaloneOpenCode.records.length > 0 || !hasT3Cache ? [standaloneOpenCode.source] : []),
+    kimi.source,
+  ];
+  const records = [
+    ...t3.records,
+    ...t3State.records,
+    ...standaloneClaude.records,
+    ...standaloneCodex.records,
+    ...standaloneOpenCode.records,
+    ...kimi.records,
+  ];
+
+  return {
+    records,
+    sources,
+    multiAccountProviders: t3.multiAccountProviders ?? new Set(),
   };
 }

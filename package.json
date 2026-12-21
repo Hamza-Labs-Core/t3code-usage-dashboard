@@ -6,10 +6,22 @@
   "engines": {
     "node": ">=22.13.0"
   },
+  "bin": {
+    "gauge": "./bin/gauge.js",
+    "agent-gauge": "./bin/gauge.js"
+  },
   "scripts": {
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
-    "check": "node --check src/server.js && node --check src/collectors.js && node --check src/limits.js && node --check src/renewals.js && node --check src/usage.js && node --check public/app.js"
+    "gauge": "node bin/gauge.js",
+    "sync": "node src/sync.js",
+    "cf:init": "node src/cf-setup.js init",
+    "cf:deploy": "node src/cf-setup.js deploy",
+    "cf:hash-passphrase": "node src/cf-setup.js hash-passphrase",
+    "cf:sync-token": "node src/cf-setup.js generate-sync-token",
+    "site:deploy": "node src/cf-setup.js site deploy",
+    "test": "node --test test/*.test.js",
+    "check": "node --check bin/gauge.js && node --check src/server.js && node --check src/collectors.js && node --check src/limits.js && node --check src/renewals.js && node --check src/usage.js && node --check src/sync-payload.js && node --check src/sync.js && node --check src/cf-setup.js && node --check public/app.js && node --check cloudflare/src/worker.js && node --check site/src/worker.js && node --check skills/usage-limits/scripts/usage-limits.mjs"
   },
   "dependencies": {
     "smol-toml": "^1.9.1"
