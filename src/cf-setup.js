@@ -368,9 +368,41 @@ function installSkillAllHarnesses() {
   return dirs.map((dir) => installSkillInto(source, dir));
 }
 
+const TOKEN_PREFIXES = { sync: "ud_sync_", "limits:read": "ud_lim_" };
+
+// Builds a token plus the SQL that registers its hash. Whoever can deploy the Worker can
+// already write to its database, so setup needs no owner login; the raw token never leaves this machine.
+export function createTokenInsert(name, scope) {
+  const prefix = TOKEN_PREFIXES[scope];
+  if (!prefix) throw new Error(`Unsupported token scope: ${scope}`);
+  const token = `${prefix}${crypto.randomBytes(32).toString("base64url")}`;
+  const hash = crypto.createHash("sha256").update(token).digest("hex");
+  const cleanName = String(name).replace(/[^\p{L}\p{N} ._-]/gu, "").trim().slice(0, 64) || scope;
+  const values = [crypto.randomUUID(), cleanName, scope, hash, token.slice(0, 14), new Date().toISOString()];
+  const sql = `INSERT INTO api_tokens (id, name, scope, token_hash, token_prefix, created_at) VALUES (${values.map((v) => `'${v}'`).join(", ")})`;
+  return { token, sql };
+}
+
+export function hasPassphraseSecret(secretListOutput) {
+  return /"name"\s*:\s*"OWNER_PASSPHRASE_HASH"/.test(String(secretListOutput ?? ""));
+}
+
+async function passphraseAlreadySet(configPath, envExtra) {
+  try {
+    const { stdout } = await runWrangler(["secret", "list", "--config", configPath], { envExtra });
+    return hasPassphraseSecret(stdout);
+  } catch (error) {
+    // The Worker does not exist until the first deploy. Anything else is a real failure:
+    // guessing "not set" would overwrite an existing passphrase.
+    if (/10007|does not exist|not found/i.test(error.message)) return false;
+    throw error;
+  }
+}
+
+// Every step checks whether it is already done, so an interrupted setup can just be run again.
 export async function bootstrapRemote({
   url,
-  passphrase,
+  mintToken,
   machineLabel = defaultMachineLabel(),
   allowInsecureLocal = false,
   configDir = null,
@@ -379,95 +411,58 @@ export async function bootstrapRemote({
   skipService = false,
 } = {}) {
   const cleanUrl = url.replace(/\/+$/, "");
-  const origin = new URL(cleanUrl).origin;
   await waitForHealth(cleanUrl);
-
-  const loginRes = await fetch(`${cleanUrl}/api/auth/login`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Origin: origin },
-    body: JSON.stringify({ passphrase }),
-    redirect: "error",
-    signal: AbortSignal.timeout(15000),
-  });
-  if (!loginRes.ok) {
-    const body = await loginRes.json().catch(() => null);
-    throw new Error(`Login to ${cleanUrl} failed: ${body?.error ?? `HTTP ${loginRes.status}`}`);
-  }
-  const setCookie = loginRes.headers.get("set-cookie");
-  const cookie = setCookie ? setCookie.split(";")[0] : null;
-  if (!cookie) throw new Error("Worker login did not return a session cookie.");
-
-  let syncToken;
-  let agentToken;
-  try {
-    const mint = async (name, scope) => {
-      const res = await fetch(`${cleanUrl}/api/tokens`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Cookie: cookie, Origin: origin },
-        body: JSON.stringify({ name, scope }),
-        redirect: "error",
-        signal: AbortSignal.timeout(15000),
-      });
-      const json = await res.json().catch(() => null);
-      if (!res.ok || !json?.token) {
-        throw new Error(`Failed to create ${scope} token: ${json?.error ?? `HTTP ${res.status}`}`);
-      }
-      return json.token;
-    };
-    syncToken = await mint(`${machineLabel} sync`, "sync");
-    agentToken = await mint(`${machineLabel} agent`, "limits:read");
-  } finally {
-    await fetch(`${cleanUrl}/api/auth/logout`, {
-      method: "POST",
-      headers: { Cookie: cookie, Origin: origin },
-      signal: AbortSignal.timeout(10000),
-    }).catch(() => {});
-  }
 
   const baseEnv = {
     ...process.env,
     ...(configDir ? { USAGE_DASHBOARD_CONFIG_DIR: configDir } : {}),
   };
+  for (const key of ["USAGE_SYNC_TOKEN", "USAGE_SYNC_URL", "USAGE_DASHBOARD_TOKEN", "USAGE_DASHBOARD_URL"]) delete baseEnv[key];
+  const syncScript = path.join(REPO_ROOT, "src", "sync.js");
+  const agentScript = path.join(REPO_ROOT, "skills", "usage-limits", "scripts", "usage-limits.mjs");
+  const runNode = (args, env = {}, timeout = 20000) =>
+    execFileAsync(process.execPath, args, { cwd: REPO_ROOT, env: { ...baseEnv, ...env }, timeout });
+  const isConnected = async (args, scope) => {
+    try {
+      const out = JSON.parse((await runNode([...args, "--json"])).stdout);
+      return out.url === cleanUrl && (out.remote?.scope ?? out.scope) === scope;
+    } catch {
+      return false;
+    }
+  };
 
-  const syncArgs = [path.join(REPO_ROOT, "src", "sync.js"), "configure", "--url", cleanUrl, "--label", machineLabel];
-  if (allowInsecureLocal) syncArgs.push("--allow-insecure-local");
-  await execFileAsync(process.execPath, syncArgs, {
-    cwd: REPO_ROOT,
-    env: { ...baseEnv, USAGE_SYNC_TOKEN: syncToken },
-    timeout: 20000,
-  });
+  if (await isConnected([syncScript, "status"], "sync")) {
+    console.log("Sync access: already set up, skipping.");
+  } else {
+    console.log("Sync access: creating token...");
+    const syncArgs = [syncScript, "configure", "--url", cleanUrl, "--label", machineLabel];
+    if (allowInsecureLocal) syncArgs.push("--allow-insecure-local");
+    await runNode(syncArgs, { USAGE_SYNC_TOKEN: await mintToken(`${machineLabel} sync`, "sync") });
+  }
 
-  await execFileAsync(
-    process.execPath,
-    [path.join(REPO_ROOT, "skills", "usage-limits", "scripts", "usage-limits.mjs"), "configure", "--url", cleanUrl],
-    {
-      cwd: REPO_ROOT,
-      env: { ...baseEnv, USAGE_DASHBOARD_TOKEN: agentToken },
-      timeout: 20000,
-    },
-  );
+  if (await isConnected([agentScript, "whoami"], "limits:read")) {
+    console.log("Agent access: already set up, skipping.");
+  } else {
+    console.log("Agent access: creating read-only token...");
+    await runNode([agentScript, "configure", "--url", cleanUrl], {
+      USAGE_DASHBOARD_TOKEN: await mintToken(`${machineLabel} agent`, "limits:read"),
+    });
+  }
 
   const skillResults = skipSkillInstall ? [] : installSkillAllHarnesses();
 
   if (!skipPush) {
-    await execFileAsync(process.execPath, [path.join(REPO_ROOT, "src", "sync.js"), "push"], {
-      cwd: REPO_ROOT,
-      env: baseEnv,
-      timeout: 60000,
-    });
+    console.log("Uploading first snapshot...");
+    await runNode([syncScript, "push"], {}, 120000);
   }
 
   let serviceInstalled = false;
   if (!skipService && ["darwin", "linux", "win32"].includes(process.platform)) {
     try {
-      await execFileAsync(process.execPath, [path.join(REPO_ROOT, "src", "sync.js"), "install-service"], {
-        cwd: REPO_ROOT,
-        env: baseEnv,
-        timeout: 20000,
-      });
+      await runNode([syncScript, "install-service"]);
       serviceInstalled = true;
-    } catch {
-      serviceInstalled = false;
+    } catch (error) {
+      console.error(`Could not start background sync: ${(error.stderr || error.message).trim().slice(0, 300)}`);
     }
   }
 
@@ -485,6 +480,7 @@ function parseArgs(argv) {
     else if (tok === "--url") args.url = argv[++i];
     else if (tok === "--label") args.label = argv[++i];
     else if (tok === "--yes" || tok === "-y") args.yes = true;
+    else if (tok === "--reset-passphrase") args.resetPassphrase = true;
     else if (tok === "--no-service") args.noService = true;
     else if (tok === "--no-push") args.noPush = true;
     else if (tok === "--no-skill") args.noSkill = true;
@@ -533,12 +529,16 @@ async function cmdInit(args) {
     envExtra: { ...envExtra, CI: "true" },
   });
 
-  const passphrase = await readNewPassphrase();
-  console.log("Uploading OWNER_PASSPHRASE_HASH secret...");
-  await runWrangler(["secret", "put", "OWNER_PASSPHRASE_HASH", "--config", configPath], {
-    input: `${hashPassphrase(passphrase)}\n`,
-    envExtra,
-  });
+  if (!args.resetPassphrase && (await passphraseAlreadySet(configPath, envExtra))) {
+    console.log("Owner passphrase: already set, skipping (use --reset-passphrase to change it).");
+  } else {
+    const passphrase = await readNewPassphrase();
+    console.log("Uploading OWNER_PASSPHRASE_HASH secret...");
+    await runWrangler(["secret", "put", "OWNER_PASSPHRASE_HASH", "--config", configPath], {
+      input: `${hashPassphrase(passphrase)}\n`,
+      envExtra,
+    });
+  }
 
   console.log("Deploying Worker...");
   const { stdout, stderr } = await runWrangler(["deploy", "--config", configPath], { stream: true, envExtra });
@@ -563,7 +563,11 @@ async function cmdInit(args) {
   console.log(`\nConfiguring local sync + agent skill for ${deployedUrl}...`);
   const result = await bootstrapRemote({
     url: deployedUrl,
-    passphrase,
+    mintToken: async (tokenName, scope) => {
+      const { token, sql } = createTokenInsert(tokenName, scope);
+      await runWrangler(["d1", "execute", databaseName, "--remote", "--yes", "--config", configPath, "--command", sql], { envExtra });
+      return token;
+    },
     machineLabel: label,
     skipSkillInstall: Boolean(args.noSkill),
     skipPush: Boolean(args.noPush),
@@ -712,7 +716,7 @@ if (isMain) {
       console.log(`Agent Gauge — Cloudflare self-hosting CLI
 
 Commands:
-  gauge host [--account <id> --name <worker> --domain <host> --label "<machine>"]
+  gauge host [--account <id> --name <worker> --domain <host> --label "<machine>" --reset-passphrase]
   gauge deploy
   gauge destroy
   gauge site deploy [--account <id> --domain <host>]

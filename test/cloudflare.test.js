@@ -14,7 +14,9 @@ import worker, { hashPassphrase, verifyPassphrase } from "../cloudflare/src/work
 import siteWorker from "../site/src/worker.js";
 import {
   bootstrapRemote,
+  createTokenInsert,
   generateWranglerConfig,
+  hasPassphraseSecret,
   hashPassphrase as cliHashPassphrase,
   parseD1Id,
   parseWhoamiAccounts,
@@ -429,7 +431,7 @@ test("agent skill CLI (usage-limits.mjs) works end-to-end against HTTP server wr
   }
 });
 
-test("cf-setup bootstrapRemote mints sync + agent tokens, logs out, and configures both CLIs", async () => {
+test("cf-setup bootstrapRemote mints tokens without the passphrase, configures both CLIs, and skips finished steps on rerun", async () => {
   assert.equal(parseD1Id('database_id = "12345678-1234-1234-1234-123456789abc"'), "12345678-1234-1234-1234-123456789abc");
   assert.equal(parseWranglerUrl("Published\n  https://agent-gauge.example.workers.dev\n"), "https://agent-gauge.example.workers.dev");
   assert.ok(cliHashPassphrase("bootstrap-passphrase-2026").startsWith("pbkdf2_sha256$100000$"));
@@ -467,17 +469,29 @@ test("cf-setup bootstrapRemote mints sync + agent tokens, logs out, and configur
   const port = server.address().port;
   const tmpConfigDir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-gauge-cfg-"));
   try {
-    const result = await bootstrapRemote({
+    assert.equal(hasPassphraseSecret('[{ "name": "OWNER_PASSPHRASE_HASH", "type": "secret_text" }]'), true);
+    assert.equal(hasPassphraseSecret("[]"), false);
+    const minted = [];
+    const setupOptions = {
       url: `http://127.0.0.1:${port}`,
-      passphrase: "bootstrap-passphrase-2026",
+      mintToken: async (name, scope) => {
+        const { token, sql } = createTokenInsert(`${name}'); DROP TABLE api_tokens;--`, scope);
+        await env.DB.prepare(sql).run();
+        minted.push(scope);
+        return token;
+      },
       machineLabel: "Test Box",
       allowInsecureLocal: true,
       configDir: tmpConfigDir,
       skipSkillInstall: true,
       skipPush: true,
       skipService: true,
-    });
+    };
+    const result = await bootstrapRemote(setupOptions);
     assert.equal(result.machineLabel, "Test Box");
+    assert.deepEqual(minted, ["sync", "limits:read"]);
+    await bootstrapRemote(setupOptions);
+    assert.deepEqual(minted, ["sync", "limits:read"], "a rerun must reuse working tokens");
 
     const cleanEnv = { ...process.env, USAGE_DASHBOARD_CONFIG_DIR: tmpConfigDir };
     delete cleanEnv.USAGE_SYNC_TOKEN;

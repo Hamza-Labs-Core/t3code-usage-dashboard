@@ -42,7 +42,7 @@ gauge skill install  # Install the usage-limits skill into local agent directori
 
 ### What `gauge host` does automatically
 1. Signs into Cloudflare (`wrangler login` if needed) and creates/reuses your D1 database (`cloudflare/wrangler.jsonc`, gitignored).
-2. Applies D1 migrations, prompts once for your owner passphrase (PBKDF2-SHA256 hashed locally, uploaded as `OWNER_PASSPHRASE_HASH`), and deploys your private Worker.
+2. Applies D1 migrations, prompts once for your owner passphrase (PBKDF2-SHA256 hashed locally, uploaded as `OWNER_PASSPHRASE_HASH`), and deploys your private Worker. Setup can be rerun safely: finished steps are skipped, including the passphrase (`--reset-passphrase` changes it).
 3. Mints two revocable least-privilege tokens (`sync` and `limits:read`), stores them in macOS Keychain (or mode `0600` config files), installs the `usage-limits` skill, pushes an initial snapshot, and installs a background sync service (macOS LaunchAgent, Linux systemd user unit, or Windows Scheduled Task).
 
 ### Day-2 & multi-machine commands
