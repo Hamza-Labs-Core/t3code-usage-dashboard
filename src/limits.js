@@ -318,6 +318,9 @@ async function readKimiLimits(settings) {
     }
     if (!result.ok) throw new Error(`Kimi quota lookup failed (HTTP ${result.status}).`);
     const windows = kimiWindows(result.body);
+    if (windows.length === 0 && result.body && typeof result.body === "object" && Object.keys(result.body).length === 0) {
+      return { id: "kimi-live", provider: "kimi", label: "Kimi Code", ...unavailable("Kimi returned no plan limits for this account. Check that the subscription is active.", "unsupported"), externalUsage, source: "Kimi managed API" };
+    }
     if (windows.length === 0) throw new Error("Kimi did not return usable quota information.");
     return { id: "kimi-live", provider: "kimi", label: "Kimi Code", checkedAt: new Date().toISOString(), windows, unavailable: null, externalUsage, source: "Kimi managed API" };
   } catch (error) {

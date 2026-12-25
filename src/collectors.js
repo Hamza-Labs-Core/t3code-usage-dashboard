@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
@@ -191,7 +192,7 @@ function buildAccountResolver(settings) {
       ...[...fallbackRoots.values()].filter((v) => v.provider === provider).map((v) => v.accountLabel.toLowerCase()),
     ]);
     const label = existingLabels.has(base.toLowerCase()) && parent ? `${base} (${parent})` : base;
-    const entry = { provider, accountId: `${provider}:dir:${root}`, accountLabel: label };
+    const entry = { provider, accountId: `${provider}:dir:${crypto.createHash("sha256").update(root).digest("hex").slice(0, 12)}`, accountLabel: label };
     fallbackRoots.set(key, entry);
     return entry;
   }
@@ -223,17 +224,40 @@ function buildAccountResolver(settings) {
     return null;
   }
 
-  return { resolve, multiAccountProviders, signature };
+  const dirs = (provider) => (byProvider.get(provider) ?? []).map((item) => item.dir);
+  return { resolve, dirs, multiAccountProviders, signature };
 }
 
 // T3 rewrites its 46 MB usage cache only when it rescans, so reuse the decode until the file changes.
 let t3UsageMemo = null;
 
+// T3 puts the format version in the file name and deletes older files when it upgrades,
+// so take the newest one instead of naming a version here.
+export function findT3ScanCache(dir = config.t3Userdata) {
+  let names = [];
+  try {
+    names = fs.readdirSync(dir);
+  } catch {
+    // Reported as missing below.
+  }
+  let best = null;
+  for (const name of names) {
+    const match = /^usage-scan-cache(?:-v(\d+))?\.json$/.exec(name);
+    if (!match) continue;
+    const version = Number(match[1] ?? 4);
+    if (!best || version > best.version) best = { version, name };
+  }
+  return path.join(dir, best?.name ?? "usage-scan-cache.json");
+}
+
 export function readT3Usage(settings = {}, force = false) {
   const resolver = buildAccountResolver(settings);
-  const file = path.join(config.t3Userdata, "usage-scan-cache-v17.json");
+  const file = findT3ScanCache();
   const info = stat(file);
-  const memoKey = info ? `${info.mtimeMs}:${info.size}:${resolver.signature}` : null;
+  const changesInfo = stat(`${file}.changes`);
+  const memoKey = info
+    ? `${file}:${info.mtimeMs}:${info.size}:${changesInfo?.mtimeMs ?? 0}:${changesInfo?.size ?? 0}:${resolver.signature}`
+    : null;
   let value;
   if (memoKey && t3UsageMemo?.key === memoKey) {
     value = t3UsageMemo.value;
@@ -243,13 +267,14 @@ export function readT3Usage(settings = {}, force = false) {
   }
   const multiAccountProviders = new Set(resolver.multiAccountProviders);
   if ((value.claudeDirs?.length ?? 0) > 1) multiAccountProviders.add("claude");
-  const cacheMtimeMs = info?.mtimeMs ?? null;
+  const cacheMtimeMs = value.savedAtMs ?? info?.mtimeMs ?? null;
   if (!value.scanned) return { ...value, multiAccountProviders, cacheMtimeMs };
   // T3 saves this cache only now and then, but its Usage page reads live transcripts.
   // Read what Claude wrote after the last save so both show the same numbers.
-  const unsaved = readUnsavedClaudeUsage(value.scanned, value.claudeDirs, info.mtimeMs, resolver, force);
+  const unsaved = readUnsavedClaudeUsage(value.scanned, value.claudeDirs, cacheMtimeMs, resolver, force);
   if (unsaved.length === 0) return { ...value, multiAccountProviders, cacheMtimeMs };
   return {
+    ...value,
     records: [...value.records, ...unsaved],
     multiAccountProviders,
     cacheMtimeMs,
@@ -269,9 +294,11 @@ function readUnsavedClaudeUsage(scanned, dirs, savedAtMs, resolver, force = fals
   }
   const records = [];
   const live = new Set();
-  for (const [file, scannedSize] of scanned) {
+  for (const [file, saved] of scanned) {
     const info = stat(file);
-    if (info && info.size > scannedSize) {
+    // T3 saves size -1 for files it must re-read from the start; duplicates merge by request id.
+    const scannedSize = Math.max(0, saved.size);
+    if (info && (saved.size < 0 ? info.mtimeMs > saved.mtimeMs + 1 : info.size > scannedSize)) {
       live.add(file);
       const account = resolver.resolve("claude", file);
       for (const record of claudeTail(file, scannedSize, info.size)) {
@@ -389,6 +416,25 @@ function parseClaudeLine(line) {
   return records;
 }
 
+// From v23, a forked Claude transcript stores [path, start, count] in place of records
+// it shares with an earlier file. Returns null when such a reference cannot be followed.
+function decodeCacheRows(entry, provider, doc, decodedByFile) {
+  const sessionId = typeof entry.session === "number" ? doc.sessions[entry.session] : undefined;
+  const rows = [];
+  for (const row of entry.r) {
+    if (sessionId !== undefined && Array.isArray(row) && row.length === 3) {
+      const [source, start, count] = row;
+      const shared = decodedByFile.get(source)?.slice(start, start + count);
+      if (!shared || shared.length !== count) return null;
+      for (const record of shared) rows.push(record ? { ...record, sessionId } : null);
+    } else {
+      // Keep undecodable rows as null so later references still line up.
+      rows.push(decodeCacheRecord(row, provider, doc.models, doc.sessions, doc.version));
+    }
+  }
+  return rows;
+}
+
 function decodeT3Usage(file, info, resolver) {
   const document = readJson(file);
   if (!document || !Array.isArray(document.models) || !Array.isArray(document.sessions)) {
@@ -408,39 +454,61 @@ function decodeT3Usage(file, info, resolver) {
   const providers = {};
   const scanned = new Map();
   const scannedFiles = new Set();
-  const claudeDirs = Object.entries(document.sources ?? {})
-    .filter(([key, value]) => key.startsWith("claude\0") && typeof value?.dir === "string")
-    .map(([, value]) => value.dir);
+  const claudeDirs = new Set();
+  // Between full saves T3 writes only the files that changed, next to the snapshot they belong to.
+  const changesFile = `${file}.changes`;
+  const changes = document.baseId ? readJson(changesFile) : null;
+  const usableChanges = changes?.baseId === document.baseId && Array.isArray(changes.models) && Array.isArray(changes.sessions) ? changes : null;
+  const savedAtMs = Math.max(info?.mtimeMs ?? 0, usableChanges ? stat(changesFile)?.mtimeMs ?? 0 : 0);
+  const entries = new Map();
+  for (const doc of usableChanges ? [document, usableChanges] : [document]) {
+    for (const [entryFile, entry] of Object.entries(doc.files ?? {})) entries.set(entryFile, { entry, doc });
+    for (const [key, value] of Object.entries(doc.sources ?? {})) {
+      if (key.startsWith("claude\0") && typeof value?.dir === "string") claudeDirs.add(value.dir);
+    }
+  }
+  const decodedByFile = new Map();
   let malformedFiles = 0;
-  for (const [entryFile, entry] of Object.entries(document.files ?? {})) {
+  for (const [entryFile, { entry, doc }] of entries) {
     if (!entry || !Array.isArray(entry.r) || !Array.isArray(entry.t) || !entry.p) {
       malformedFiles += 1;
       continue;
     }
     const provider = entry.p;
+    const own = decodeCacheRows(entry, provider, doc, decodedByFile);
+    if (!own) {
+      malformedFiles += 1;
+      continue;
+    }
+    if (typeof doc.version === "number" && doc.version >= 23 && provider === "claude") decodedByFile.set(entryFile, own);
     scannedFiles.add(realpathOrResolve(entryFile));
-    if (provider === "claude" && Number.isFinite(entry.s)) scanned.set(entryFile, entry.s);
+    if (provider === "claude" && Number.isFinite(entry.s)) scanned.set(entryFile, { size: entry.s, mtimeMs: entry.m ?? 0 });
     const account = resolver?.resolve(provider, entryFile) ?? null;
     providers[provider] ??= { files: 0, records: 0 };
     providers[provider].files += 1;
-    for (const row of [...entry.r, ...entry.t]) {
-      const record = decodeCacheRecord(row, provider, document.models, document.sessions, document.version);
-      if (record) records.push(account ? { ...record, ...account } : record);
-    }
-    providers[provider].records += entry.r.length + entry.t.length;
+    let count = 0;
+    const add = (record) => {
+      if (!record) return;
+      count += 1;
+      records.push(account ? { ...record, ...account } : record);
+    };
+    for (const record of own) add(record);
+    for (const row of entry.t) add(decodeCacheRecord(row, provider, doc.models, doc.sessions, doc.version));
+    providers[provider].records += count;
   }
   return {
     records,
     scanned,
     scannedFiles,
-    claudeDirs,
+    savedAtMs,
+    claudeDirs: [...claudeDirs],
     source: {
       id: "t3-cache",
       label: "T3 supported providers",
       status: malformedFiles > 0 ? "partial" : "ok",
       message: malformedFiles > 0 ? `${malformedFiles} cache entries were skipped.` : null,
-      updatedAt: info?.mtime.toISOString() ?? null,
-      files: Object.keys(document.files ?? {}).length,
+      updatedAt: savedAtMs ? new Date(savedAtMs).toISOString() : null,
+      files: entries.size,
       records: records.length,
       providers,
     },
@@ -459,15 +527,129 @@ function zaiInstanceIds(settings) {
 // Mirrors T3's antigravityRateModel (AntigravityUsage/antigravityUsageReader.ts) and prefixes
 // bare Gemini model IDs to match first-party `gemini/*` entries in usage-model-rates.json.
 function antigravityRateModel(model) {
-  const base = model.replace(/(?:-(?:extra-low|low|medium|high|tiered|control|thinking|agent))+$/, "");
+  const base =
+    model.startsWith("gemini-") && /-[bh]$/.test(model)
+      ? model.slice(0, -2)
+      : model.replace(/(?:-(?:extra-low|low|medium|high|tiered|control|thinking|agent|orchestrator|trial|n|r))+$/, "");
+  const special = {
+    "gemini-3.7-flash-safety-le": "gemini-3.7-flash",
+    "gemini-pro-orchestrator-neon": "gemini-4-neon",
+    "gemini-pro-orchestrator-argon": "gemini-4-argon",
+    "gemini-pro-orchestrator-g1-pro": "gemini-4-argon",
+    "gemini-pro-orchestrator": "gemini-4-carbon",
+  }[model];
   const normalized = /^gemini-3-flash-(?:agent(?:-[ab])?|[ab])$/.test(model)
     ? "gemini-3.5-flash"
-    : model === "gemini-3.7-flash-safety-le"
-      ? "gemini-3.7-flash"
-      : base === "gemini-3-flash"
-        ? "gemini-3-flash-preview"
-        : base;
+    : special ?? (base === "gemini-3-flash" ? "gemini-3-flash-preview" : base);
   return normalized.startsWith("gemini-") ? `gemini/${normalized}` : normalized;
+}
+
+let antigravityMemo = null;
+
+// T3 keeps Antigravity usage in its own cache, covering chats started outside T3 as well.
+// One call can be saved under several ids and in several databases, so copies sharing any id merge.
+export function readT3AntigravityUsage(file = path.join(config.t3Userdata, "usage-antigravity-cache-v1.json")) {
+  const info = stat(file);
+  if (!info) return null;
+  const key = `${file}:${info.mtimeMs}:${info.size}`;
+  if (antigravityMemo?.key === key) return antigravityMemo.value;
+  const document = readJson(file);
+  if (!Array.isArray(document?.strings) || typeof document.databases !== "object" || document.databases === null) return null;
+  const { strings } = document;
+  const learned = new Map();
+  for (const entry of Object.values(document.databases)) {
+    for (const [id, name] of entry?.m ?? []) {
+      const model = name === null ? null : strings[name] ?? null;
+      const held = learned.get(id);
+      if (held === undefined) learned.set(id, model);
+      else if (held !== model && (held === null || model === null || antigravityRateModel(held) !== antigravityRateModel(model))) learned.set(id, null);
+    }
+  }
+  const groups = [];
+  const byKey = new Map();
+  const find = (group) => {
+    while (group.parent) group = group.parent;
+    return group;
+  };
+  const merge = (target, source) => {
+    source.parent = target;
+    if (source.modelQuality > target.modelQuality) {
+      target.model = source.model;
+      target.modelQuality = source.modelQuality;
+    }
+    if (source.timeQuality > target.timeQuality || (source.timeQuality === target.timeQuality && source.timestampMs < target.timestampMs)) {
+      target.timestampMs = source.timestampMs;
+      target.timeQuality = source.timeQuality;
+    }
+    for (const name of Object.keys(target.totals)) target.totals[name] = Math.max(target.totals[name], source.totals[name]);
+  };
+  let skipped = 0;
+  for (const entry of Object.values(document.databases)) {
+    for (const row of entry?.c ?? []) {
+      if (!Array.isArray(row) || row.length < 13 || !Number.isFinite(row[0]) || !Array.isArray(row[12]) || !row.slice(3, 8).every(Number.isFinite)) {
+        skipped += 1;
+        continue;
+      }
+      const [timestampMs, modelIndex, sessionIndex, uncached, cached, created, output, reasoning, dedupeKey, modelId, quality, timeQuality, keys] = row;
+      const known = learned.get(modelId);
+      const saved = strings[modelIndex];
+      let group = {
+        parent: null,
+        timestampMs,
+        timeQuality,
+        model: (quality === 4 && saved) || known || saved || (modelId > 0 ? `antigravity-model-${modelId}` : "antigravity-unknown"),
+        modelQuality: quality === 4 ? 4 : known ? 3 : quality,
+        sessionId: strings[sessionIndex] ?? "",
+        dedupeKey,
+        totals: {
+          uncachedInputTokens: uncached,
+          cachedInputTokens: cached,
+          cacheCreationTokens: created,
+          outputTokens: output,
+          reasoningTokens: reasoning,
+        },
+      };
+      groups.push(group);
+      for (const id of keys) {
+        const held = byKey.get(id);
+        if (held) {
+          const root = find(held);
+          if (root !== group) {
+            merge(root, group);
+            group = root;
+          }
+        }
+        byKey.set(id, group);
+      }
+    }
+  }
+  const records = groups
+    .filter((group) => !group.parent)
+    .map(({ timestampMs, model, sessionId, dedupeKey, totals }) => ({
+      provider: "antigravity",
+      timestampMs,
+      model,
+      rateModel: antigravityRateModel(model),
+      sessionId,
+      totals,
+      reportedCostUsd: null,
+      speed: "standard",
+      dedupeKey: dedupeKey ?? null,
+    }));
+  const value = {
+    records,
+    savedAtMs: info.mtimeMs,
+    source: {
+      id: "antigravity-cache",
+      label: "Antigravity",
+      status: skipped > 0 ? "partial" : "ok",
+      message: skipped > 0 ? `${skipped} Antigravity records could not be read.` : null,
+      updatedAt: info.mtime.toISOString(),
+      records: records.length,
+    },
+  };
+  antigravityMemo = { key, value };
+  return value;
 }
 
 function openCodeRateModel(model) {
@@ -479,7 +661,7 @@ function openCodeRateModel(model) {
 let t3StateMemo = null;
 const STATE_MEMO_TTL_MS = 15000;
 
-export function readT3StateUsage(settings, sinceMs = 0, { cachedProviders = new Set(), cacheMtimeMs = null } = {}) {
+export function readT3StateUsage(settings, sinceMs = 0, { coveredUntil = new Map() } = {}) {
   const file = path.join(config.t3Userdata, "statev2.sqlite");
   const info = stat(file);
   if (!info) {
@@ -498,8 +680,7 @@ export function readT3StateUsage(settings, sinceMs = 0, { cachedProviders = new 
     info.size,
     wal?.mtimeMs ?? 0,
     wal?.size ?? 0,
-    [...cachedProviders].sort().join(","),
-    cacheMtimeMs ?? "",
+    [...coveredUntil].sort().join(","),
     [...zaiInstances].sort().join(","),
   ].join("|");
   if (
@@ -556,11 +737,9 @@ export function readT3StateUsage(settings, sinceMs = 0, { cachedProviders = new 
       if (!provider) continue;
 
       const happenedAt = timestamp(row.happened_at);
-      // If T3's scan cache already contains records for this provider, only include turns
-      // recorded after the cache file was last written so recent turns appear without double-counting.
-      if (provider !== "zai" && cachedProviders.has(provider)) {
-        if (cacheMtimeMs === null || !happenedAt || happenedAt <= cacheMtimeMs) continue;
-      }
+      // Another source already has this provider's calls up to a point; only add later turns.
+      const covered = coveredUntil.get(provider);
+      if (covered !== undefined && (!happenedAt || happenedAt <= covered)) continue;
 
       const turn = JSON.parse(row.turn_json);
       const run = row.run_json ? JSON.parse(row.run_json) : {};
@@ -810,9 +989,14 @@ function listJsonlFiles(roots, sinceMs) {
   return files;
 }
 
-export function readStandaloneClaudeUsage(sinceMs, settings = {}, { scannedFiles = new Set(), force = false } = {}) {
+export function readStandaloneClaudeUsage(sinceMs, settings = {}, { scannedFiles = new Set(), extraDirs = [], force = false } = {}) {
   const resolver = buildAccountResolver(settings);
-  const roots = [config.claudeProjects];
+  // Every configured Claude account, plus folders T3 once tracked but no longer scans.
+  const roots = [...new Set([
+    config.claudeProjects,
+    ...resolver.dirs("claude").map((dir) => path.join(dir, "projects")),
+    ...extraDirs,
+  ].map(realpathOrResolve))];
   const entries = listJsonlFiles(roots, sinceMs);
   const records = [];
   let filesRead = 0;
@@ -921,15 +1105,19 @@ function parseCodexFile(file) {
   return records;
 }
 
-export function readStandaloneCodexUsage(sinceMs, settings = {}, { scannedFiles = new Set(), force = false } = {}) {
+export function readStandaloneCodexUsage(sinceMs, settings = {}, { scannedFiles = new Set(), cacheMtimeMs = null, force = false } = {}) {
   const resolver = buildAccountResolver(settings);
-  const entries = listJsonlFiles([config.codexSessions], sinceMs);
+  const roots = [...new Set([config.codexSessions, ...resolver.dirs("codex").map((dir) => path.join(dir, "sessions"))].map(realpathOrResolve))];
+  const entries = listJsonlFiles(roots, sinceMs);
   const records = [];
   let filesRead = 0;
   let latestMtime = 0;
 
   for (const { file, info } of entries) {
-    if (scannedFiles.has(file)) continue;
+    // For files T3 has cached, add only what was written after its last save.
+    const cached = scannedFiles.has(file);
+    if (cached && (cacheMtimeMs === null || info.mtimeMs <= cacheMtimeMs)) continue;
+    const fromMs = cached ? Math.max(sinceMs, cacheMtimeMs + 1) : sinceMs;
     filesRead += 1;
     if (info.mtimeMs > latestMtime) latestMtime = info.mtimeMs;
     const key = `${info.mtimeMs}:${info.size}`;
@@ -940,7 +1128,7 @@ export function readStandaloneCodexUsage(sinceMs, settings = {}, { scannedFiles 
     }
     const account = resolver.resolve("codex", file);
     for (const record of parsed.records) {
-      if (record.timestampMs >= sinceMs) {
+      if (record.timestampMs >= fromMs) {
         records.push(account ? { ...record, ...account } : record);
       }
     }
@@ -1063,18 +1251,25 @@ export async function collectAllUsage(settings, sinceMs, force = false) {
       .map(([provider]) => provider),
   );
   const scannedFiles = t3.scannedFiles ?? new Set();
-  const t3State = readT3StateUsage(settings, sinceMs, { cachedProviders, cacheMtimeMs: t3.cacheMtimeMs });
-  const standaloneClaude = readStandaloneClaudeUsage(sinceMs, settings, { scannedFiles, force });
-  const standaloneCodex = readStandaloneCodexUsage(sinceMs, settings, { scannedFiles, force });
+  const antigravity = cachedProviders.has("antigravity") ? null : readT3AntigravityUsage();
+  const standaloneClaude = readStandaloneClaudeUsage(sinceMs, settings, { scannedFiles, extraDirs: t3.claudeDirs ?? [], force });
+  const standaloneCodex = readStandaloneCodexUsage(sinceMs, settings, { scannedFiles, cacheMtimeMs: t3.cacheMtimeMs, force });
   const standaloneOpenCode = readStandaloneOpenCodeUsage(sinceMs, {
     cachedProviders,
     cacheMtimeMs: t3.cacheMtimeMs,
     force,
   });
+  const coveredUntil = new Map([...cachedProviders].map((provider) => [provider, t3.cacheMtimeMs ?? Infinity]));
+  if (antigravity) coveredUntil.set("antigravity", antigravity.savedAtMs);
+  // OpenCode's own database holds every call, including the ones T3 started.
+  if (standaloneOpenCode.source.status === "ok") coveredUntil.set("opencode", Infinity);
+  const t3State = readT3StateUsage(settings, sinceMs, { coveredUntil });
   const kimi = await readKimiUsage(sinceMs);
 
   const sources = [
-    ...(hasT3Cache ? [t3.source] : []),
+    // A cache that exists but cannot be read must show up, not silently shrink the numbers.
+    ...(t3.source?.status !== "missing" ? [t3.source] : []),
+    ...(antigravity ? [antigravity.source] : []),
     ...t3State.sources.filter((s) => s.status !== "missing" || hasT3Cache),
     ...(standaloneClaude.records.length > 0 || !hasT3Cache ? [standaloneClaude.source] : []),
     ...(standaloneCodex.records.length > 0 || !hasT3Cache ? [standaloneCodex.source] : []),
@@ -1083,6 +1278,7 @@ export async function collectAllUsage(settings, sinceMs, force = false) {
   ];
   const records = [
     ...t3.records,
+    ...(antigravity?.records ?? []),
     ...t3State.records,
     ...standaloneClaude.records,
     ...standaloneCodex.records,
