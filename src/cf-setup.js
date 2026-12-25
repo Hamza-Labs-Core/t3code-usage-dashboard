@@ -6,6 +6,7 @@
 //   gauge site deploy   — deploy the public Agent Gauge landing + installer Worker
 
 import crypto from "node:crypto";
+import { Resolver } from "node:dns/promises";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -289,7 +290,37 @@ async function ensureDatabaseAndConfig({ name, accountId, customDomain, saved })
   return { configPath, databaseId, databaseName };
 }
 
+// Looking up a brand-new domain too early makes the OS cache "not found" for up to
+// 30 minutes, so ask public DNS directly until the record exists.
+async function waitForPublicDns(hostname, timeoutMs = 60000) {
+  if (!hostname.includes(".") || /^[\d.]+$/.test(hostname)) return;
+  const resolver = new Resolver({ timeout: 3000, tries: 1 });
+  resolver.setServers(["1.1.1.1", "8.8.8.8"]);
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      if ((await resolver.resolve4(hostname)).length > 0) return;
+    } catch (error) {
+      if (error.code !== "ENOTFOUND" && error.code !== "ENODATA") return; // public DNS blocked
+    }
+    await new Promise((r) => setTimeout(r, 2000));
+  }
+}
+
+function healthErrorHint(error, hostname) {
+  if (error?.cause?.code !== "ENOTFOUND") return "";
+  const flush =
+    process.platform === "darwin"
+      ? "sudo dscacheutil -flushcache; sudo killall -HUP mDNSResponder"
+      : process.platform === "win32"
+        ? "ipconfig /flushdns"
+        : "resolvectl flush-caches";
+  return `\nThe Worker is deployed, but this machine cannot look up ${hostname} yet. Clear its DNS cache, then run this setup again:\n  ${flush}`;
+}
+
 async function waitForHealth(url, attempts = 8) {
+  const { hostname } = new URL(url);
+  await waitForPublicDns(hostname);
   let lastError = null;
   for (let i = 0; i < attempts; i += 1) {
     try {
@@ -301,7 +332,7 @@ async function waitForHealth(url, attempts = 8) {
     }
     await new Promise((r) => setTimeout(r, 1000 * (i + 1)));
   }
-  throw new Error(`Worker at ${url} did not become healthy: ${lastError?.message ?? "timeout"}`);
+  throw new Error(`Worker at ${url} did not become healthy: ${lastError?.message ?? "timeout"}${healthErrorHint(lastError, hostname)}`);
 }
 
 function defaultMachineLabel() {
