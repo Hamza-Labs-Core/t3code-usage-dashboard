@@ -10,6 +10,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
+import { Writable } from "node:stream";
 import { execFile, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -129,9 +130,16 @@ async function promptHidden(label) {
     return fs.readFileSync(0, "utf8").trim();
   }
   return new Promise((resolve) => {
+    // readline clears the current line when it starts, so give it a muted output
+    // and print the label ourselves; otherwise the prompt is erased.
+    const muted = new Writable({ write: (_chunk, _enc, done) => done() });
+    const rl = readline.createInterface({ input: process.stdin, output: muted, terminal: true });
+    rl.on("SIGINT", () => {
+      rl.close();
+      process.stdout.write("\n");
+      process.exit(130);
+    });
     process.stdout.write(label);
-    const rl = readline.createInterface({ input: process.stdin, output: process.stdout, terminal: true });
-    rl._writeToOutput = () => {};
     rl.question("", (answer) => {
       rl.close();
       process.stdout.write("\n");
@@ -240,13 +248,16 @@ function normalizeCustomDomain(raw) {
 async function ensureDatabaseAndConfig({ name, accountId, customDomain, saved }) {
   const envExtra = accountId ? { CLOUDFLARE_ACCOUNT_ID: accountId } : {};
   const configPath = path.join(CF_DIR, "wrangler.jsonc");
-  let databaseId = saved?.databaseId || null;
-  let databaseName = saved?.databaseName || name;
+  // A database ID only means something inside the account that owns it.
+  const savedMatches = !accountId || !saved?.accountId || saved.accountId === accountId;
+  let databaseId = (savedMatches && saved?.databaseId) || null;
+  let databaseName = (savedMatches && saved?.databaseName) || name;
 
   if (!databaseId && fs.existsSync(configPath)) {
     const existing = fs.readFileSync(configPath, "utf8");
     const parsedId = parseD1Id(existing);
-    if (parsedId) {
+    const existingAccount = /"account_id"\s*:\s*"([^"]+)"/.exec(existing)?.[1] ?? null;
+    if (parsedId && (!accountId || !existingAccount || existingAccount === accountId)) {
       databaseId = parsedId;
       databaseName = /"database_name"\s*:\s*"([^"]+)"/.exec(existing)?.[1] ?? name;
     }

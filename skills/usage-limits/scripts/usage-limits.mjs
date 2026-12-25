@@ -6,6 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
+import { Writable } from "node:stream";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
@@ -106,9 +107,15 @@ async function readTokenFromPrompt() {
     return text;
   }
   return new Promise((resolve, reject) => {
+    // readline clears the line when it starts, so mute its output and print the label ourselves.
+    const muted = new Writable({ write: (_chunk, _enc, done) => done() });
+    const rl = readline.createInterface({ input: process.stdin, output: muted, terminal: true });
+    rl.on("SIGINT", () => {
+      rl.close();
+      process.stdout.write("\n");
+      process.exit(130);
+    });
     process.stdout.write("Read-only token (ud_lim_... or ud_use_...): ");
-    const rl = readline.createInterface({ input: process.stdin, output: process.stdout, terminal: true });
-    rl._writeToOutput = () => {};
     rl.question("", (answer) => {
       rl.close();
       process.stdout.write("\n");
