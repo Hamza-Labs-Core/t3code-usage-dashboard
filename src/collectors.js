@@ -458,7 +458,7 @@ function decodeT3Usage(file, info, resolver) {
   // Between full saves T3 writes only the files that changed, next to the snapshot they belong to.
   const changesFile = `${file}.changes`;
   const changes = document.baseId ? readJson(changesFile) : null;
-  const usableChanges = changes?.baseId === document.baseId && Array.isArray(changes.models) && Array.isArray(changes.sessions) ? changes : null;
+  const usableChanges = changes && changes.baseId === document.baseId && Array.isArray(changes.models) && Array.isArray(changes.sessions) ? changes : null;
   const savedAtMs = Math.max(info?.mtimeMs ?? 0, usableChanges ? stat(changesFile)?.mtimeMs ?? 0 : 0);
   const entries = new Map();
   for (const doc of usableChanges ? [document, usableChanges] : [document]) {
