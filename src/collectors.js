@@ -65,7 +65,7 @@ export function readPricing(settings) {
   };
 }
 
-function expandHome(value) {
+export function expandHome(value) {
   if (typeof value !== "string" || !value.trim()) return null;
   const trimmed = value.trim();
   if (trimmed === "~") return config.home;
@@ -73,7 +73,7 @@ function expandHome(value) {
   return path.resolve(trimmed);
 }
 
-function instanceEnvValue(instanceId, instance, name) {
+export function instanceEnvValue(instanceId, instance, name) {
   const entries = Array.isArray(instance?.environment) ? instance.environment : [];
   for (const entry of entries) {
     if (entry?.name !== name) continue;

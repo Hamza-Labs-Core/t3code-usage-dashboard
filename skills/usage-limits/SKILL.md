@@ -32,6 +32,8 @@ The skill bundles a zero-dependency Node (`>= 22`) client at `scripts/usage-limi
 
 ## Commands
 
+Run these from this skill's folder. If you don't know where that is, use the full path `~/.agents/skills/usage-limits/scripts/usage-limits.mjs`.
+
 Pass `--json` to any command for structured JSON output.
 
 - **Check all limits (ordered soonest-reset first, weekly-exhausted at bottom):**

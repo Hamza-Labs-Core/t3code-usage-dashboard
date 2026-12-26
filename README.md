@@ -37,13 +37,18 @@ gauge start          # Run local dashboard at http://127.0.0.1:4789
 gauge host           # 1-command self-host on Cloudflare + sync service + agent skill
 gauge best           # List available providers ordered by soonest limit reset
 gauge limits         # Show all providers and remaining quota windows
-gauge skill install  # Install the usage-limits skill into local agent directories
+gauge skill install  # Install the usage-limits skill for every agent account
+gauge skill status   # Show which agent accounts have it
 ```
 
 ### What `gauge host` does automatically
 1. Signs into Cloudflare (`wrangler login` if needed) and creates/reuses your D1 database (`cloudflare/wrangler.jsonc`, gitignored).
 2. Applies D1 migrations, prompts once for your owner passphrase (PBKDF2-SHA256 hashed locally, uploaded as `OWNER_PASSPHRASE_HASH`), and deploys your private Worker. Setup can be rerun safely: finished steps are skipped, including the passphrase (`--reset-passphrase` changes it).
 3. Mints two revocable least-privilege tokens (`sync` and `limits:read`), stores them in macOS Keychain (or mode `0600` config files), installs the `usage-limits` skill, pushes an initial snapshot, and installs a background sync service (macOS LaunchAgent, Linux systemd user unit, or Windows Scheduled Task).
+
+### Agent skill coverage
+
+`gauge skill install` covers every account it finds: each Claude and Codex folder (T3 Code accounts and folders such as `~/.claude-work`), OpenCode, Antigravity, Gemini CLI, Kimi Code, and the GLM agent. Rerun it after adding an account. The dashboard's **Skill** page (`/#skill`) shows what is installed on each machine; the local dashboard can also install it.
 
 ### Day-2 & multi-machine commands
 

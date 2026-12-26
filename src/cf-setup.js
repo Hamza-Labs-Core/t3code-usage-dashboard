@@ -15,6 +15,7 @@ import { Writable } from "node:stream";
 import { execFile, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { installSkillEverywhere, printSkillResults } from "./skill.js";
 
 const execFileAsync = promisify(execFile);
 const ITERATIONS = 100000;
@@ -339,35 +340,6 @@ function defaultMachineLabel() {
   return os.hostname().replace(/\.local$/i, "") || "Machine";
 }
 
-function installSkillInto(source, targetDir) {
-  const target = path.join(targetDir, "usage-limits");
-  fs.mkdirSync(targetDir, { recursive: true });
-  try {
-    const stat = fs.lstatSync(target);
-    if (stat.isSymbolicLink() && path.resolve(path.dirname(target), fs.readlinkSync(target)) === source) {
-      return { target, status: "already-installed" };
-    }
-    return { target, status: "exists" };
-  } catch {
-    try {
-      fs.symlinkSync(source, target, process.platform === "win32" ? "junction" : "dir");
-      return { target, status: "installed" };
-    } catch {
-      fs.cpSync(source, target, { recursive: true });
-      return { target, status: "installed" };
-    }
-  }
-}
-
-function installSkillAllHarnesses() {
-  const source = path.join(REPO_ROOT, "skills", "usage-limits");
-  const home = os.homedir();
-  const dirs = [path.join(home, ".agents", "skills")];
-  if (fs.existsSync(path.join(home, ".claude"))) dirs.push(path.join(home, ".claude", "skills"));
-  if (fs.existsSync(path.join(home, ".codex"))) dirs.push(path.join(home, ".codex", "skills"));
-  return dirs.map((dir) => installSkillInto(source, dir));
-}
-
 const TOKEN_PREFIXES = { sync: "ud_sync_", "limits:read": "ud_lim_" };
 
 // Builds a token plus the SQL that registers its hash. Whoever can deploy the Worker can
@@ -449,7 +421,7 @@ export async function bootstrapRemote({
     });
   }
 
-  const skillResults = skipSkillInstall ? [] : installSkillAllHarnesses();
+  const skillResults = skipSkillInstall ? [] : installSkillEverywhere();
 
   if (!skipPush) {
     console.log("Uploading first snapshot...");
@@ -577,7 +549,8 @@ async function cmdInit(args) {
   console.log(`\nDone!`);
   console.log(`  Dashboard:   ${result.url}`);
   console.log(`  Sync:        ${result.serviceInstalled ? "running in background service" : "configured (run `gauge sync watch`)"}`);
-  console.log(`  Agent skill: ${result.skillResults.length ? result.skillResults.map((s) => s.target).join(", ") : "skipped"}`);
+  console.log(`  Agent skill:${result.skillResults.length ? "" : " skipped"}`);
+  printSkillResults(result.skillResults);
   console.log(`  Test now:    gauge best`);
 }
 

@@ -1,10 +1,12 @@
 import http from "node:http";
 import path from "node:path";
 import fs from "node:fs";
+import os from "node:os";
 import { fileURLToPath } from "node:url";
 import { collectAllUsage, readPricing, readT3Settings } from "./collectors.js";
 import { knownLimitAccountIds, readLimits } from "./limits.js";
 import { saveRenewalOverride } from "./renewals.js";
+import { installSkillEverywhere, skillCoverage } from "./skill.js";
 import { aggregateRecords } from "./usage.js";
 import { safeError } from "./util.js";
 
@@ -156,6 +158,18 @@ async function widgetSummary(url) {
   };
 }
 
+function skillPage() {
+  return {
+    canInstall: true,
+    machines: [{
+      id: "local",
+      label: os.hostname().replace(/\.local$/i, "") || "This computer",
+      updatedAt: new Date().toISOString(),
+      accounts: skillCoverage({ includePaths: true }),
+    }],
+  };
+}
+
 class HttpError extends Error {
   constructor(status, message) {
     super(message);
@@ -239,6 +253,12 @@ const server = http.createServer(async (request, response) => {
     if (url.pathname === "/api/limits") {
       const force = url.searchParams.get("refresh") === "1";
       return json(response, 200, { limits: await readLimits(readT3Settings(), force), readAt: new Date().toISOString() });
+    }
+    if (url.pathname === "/api/skill" && request.method === "GET") return json(response, 200, skillPage());
+    if (url.pathname === "/api/skill/install" && request.method === "POST") {
+      await readJsonBody(request);
+      const failed = installSkillEverywhere().filter((r) => r.status === "failed");
+      return json(response, 200, { ...skillPage(), failed: failed.map((r) => `${r.labels.join(", ")}: ${r.error}`) });
     }
     if (url.pathname === "/api/renewals" && request.method === "PUT") {
       const body = await readJsonBody(request);

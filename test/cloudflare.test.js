@@ -25,7 +25,8 @@ import {
 import { assertNoSecretLeaks, sanitizeAccountLimit } from "../src/sync-payload.js";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const migrationSql = fs.readFileSync(path.join(repoRoot, "cloudflare/migrations/0001_init.sql"), "utf8");
+const migrationsDir = path.join(repoRoot, "cloudflare/migrations");
+const migrationSql = fs.readdirSync(migrationsDir).sort().map((f) => fs.readFileSync(path.join(migrationsDir, f), "utf8")).join("\n");
 
 function makeD1Adapter() {
   const db = new DatabaseSync(":memory:");
@@ -560,4 +561,30 @@ test("landing site Worker serves Juice landing page, installers with dynamic ori
   assert.ok(rootHtml.includes("Agent Gauge"));
   assert.ok(rootHtml.includes("https://gauge.example.com/install.sh"));
   assert.ok(rootHtml.includes("https://gauge.example.com/install.ps1"));
+});
+
+test("skill coverage is synced per machine, cleaned, and visible only to the owner", async () => {
+  const { env } = await createTestEnv("owner-passphrase-123456");
+  const login = await callWorker(env, "/api/auth/login", { method: "POST", body: { passphrase: "owner-passphrase-123456" } });
+  const headers = { Cookie: login.headers.get("set-cookie").split(";")[0] };
+  const mint = async (scope) => (await callWorker(env, "/api/tokens", { method: "POST", headers, body: { name: scope, scope } })).json.token;
+  const syncAuth = { Authorization: `Bearer ${await mint("sync")}` };
+  const push = (body) => callWorker(env, "/api/sync", { method: "POST", headers: syncAuth, body: { limits: [], ...body } });
+  assert.equal((await push({ machineId: "old" })).status, 200);
+  assert.equal((await push({
+    machineId: "mac",
+    skill: [
+      { id: "a", provider: "claude", label: "Claude Work", status: "missing", folder: "/Users/someone/.claude-work" },
+      { id: "b", provider: "claude", label: "Bad", status: "<img>" },
+    ],
+  })).status, 200);
+  await push({ machineId: "mac" });
+
+  const { json } = await callWorker(env, "/api/skill", { headers });
+  const byId = Object.fromEntries(json.machines.map((m) => [m.id, m.accounts]));
+  assert.equal(byId.old, null);
+  assert.deepEqual(byId.mac, [{ id: "a", provider: "claude", label: "Claude Work", status: "missing" }]);
+  const readAuth = { Authorization: `Bearer ${await mint("limits:read")}` };
+  assert.equal((await callWorker(env, "/api/skill", { headers: readAuth })).status, 403);
+  assert.equal((await callWorker(env, "/api/skill")).status, 401);
 });

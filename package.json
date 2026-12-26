@@ -21,7 +21,7 @@
     "cf:sync-token": "node src/cf-setup.js generate-sync-token",
     "site:deploy": "node src/cf-setup.js site deploy",
     "test": "node --test test/*.test.js",
-    "check": "node --check bin/gauge.js && node --check src/server.js && node --check src/collectors.js && node --check src/limits.js && node --check src/renewals.js && node --check src/usage.js && node --check src/sync-payload.js && node --check src/sync.js && node --check src/cf-setup.js && node --check public/app.js && node --check cloudflare/src/worker.js && node --check site/src/worker.js && node --check skills/usage-limits/scripts/usage-limits.mjs"
+    "check": "node --check bin/gauge.js && node --check src/server.js && node --check src/skill.js && node --check src/collectors.js && node --check src/limits.js && node --check src/renewals.js && node --check src/usage.js && node --check src/sync-payload.js && node --check src/sync.js && node --check src/cf-setup.js && node --check public/app.js && node --check cloudflare/src/worker.js && node --check site/src/worker.js && node --check skills/usage-limits/scripts/usage-limits.mjs"
   },
   "dependencies": {
     "smol-toml": "^1.9.1"

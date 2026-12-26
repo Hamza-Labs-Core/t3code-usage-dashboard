@@ -1,5 +1,6 @@
 import { collectAllUsage, readPricing, readT3Settings } from "./collectors.js";
 import { readLimits } from "./limits.js";
+import { skillCoverage } from "./skill.js";
 import { aggregateRecords } from "./usage.js";
 
 const SECRET_LEAK_PATTERNS = [
@@ -87,6 +88,7 @@ export async function buildSyncPayload({
     machineId,
     machineLabel: machineLabel || machineId,
     platform,
+    skill: skillCoverage({ settings }),
   };
 
   const validDays = [...new Set(usageDays.map(Number).filter((d) => [1, 7, 30, 90].includes(d)))];

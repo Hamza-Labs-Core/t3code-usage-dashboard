@@ -94,6 +94,10 @@ const state = {
   authenticated: true,
   accessOpen: false,
   accessLoading: false,
+  skillOpen: location.hash === "#skill",
+  skill: null,
+  skillBusy: false,
+  skillError: null,
   tokens: [],
   machines: [],
   newToken: null,
@@ -259,6 +263,7 @@ function handleUnauthorized() {
   prefetchController?.abort();
   state.authenticated = false;
   state.accessOpen = false;
+  state.skill = null;
   state.loading = false;
   state.bgRefreshing = false;
   state.data = null;
@@ -591,7 +596,7 @@ function syncControls() {
     button.setAttribute("aria-pressed", String(Number(button.dataset.days) === state.days));
   }
   for (const button of document.querySelectorAll("[data-metric]")) {
-    button.setAttribute("aria-pressed", String(button.dataset.metric === state.metric));
+    button.setAttribute("aria-pressed", String(!state.skillOpen && !state.accessOpen && button.dataset.metric === state.metric));
   }
   const isCloudflare = state.mode === "cloudflare";
   const authed = !isCloudflare || state.authenticated;
@@ -602,6 +607,9 @@ function syncControls() {
   $("refresh").hidden = !authed;
   $("accessBtn").hidden = !(isCloudflare && state.authenticated);
   $("accessBtn").setAttribute("aria-pressed", String(state.accessOpen));
+  $("skillBtn").hidden = !authed;
+  $("skillBtn").setAttribute("aria-pressed", String(state.skillOpen));
+  $("skillView").hidden = !authed || !state.skillOpen;
 
   if (!authed) {
     $("periodGroup").hidden = true;
@@ -611,6 +619,15 @@ function syncControls() {
     $("errorView").hidden = true;
     $("usageView").hidden = true;
     $("limitsView").hidden = true;
+    return;
+  }
+  if (state.skillOpen) {
+    for (const id of ["periodGroup", "windowLabel", "accessView", "errorView", "usageView", "limitsView"]) $(id).hidden = true;
+    $("crumbTitle").textContent = "Skill";
+    $("refresh").setAttribute("aria-busy", String(state.skillBusy));
+    $("refresh").disabled = state.skillBusy;
+    $("refresh").setAttribute("aria-label", "Refresh skill status");
+    syncAutoRefreshStatus();
     return;
   }
   if (state.accessOpen) {
@@ -794,6 +811,133 @@ function renderAccessView() {
       </div>
     </section>
   `;
+}
+
+/* ---------- Skill page ---------- */
+
+const SKILL_STATUS = {
+  installed: { text: "Installed", tone: "ok" },
+  different: { text: "Different version", tone: "warn" },
+  missing: { text: "Not installed", tone: "off" },
+};
+const SKILL_PROMPTS = [
+  "Which account has the most quota left?",
+  "Check my limits before starting this.",
+  "When does my weekly limit reset?",
+];
+
+async function loadSkillPage({ install = false } = {}) {
+  if (state.skillBusy || (state.mode === "cloudflare" && !state.authenticated)) return;
+  state.skillBusy = true;
+  state.skillError = null;
+  syncControls();
+  renderSkillView();
+  try {
+    const options = install
+      ? { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }
+      : {};
+    state.skill = await fetchJsonWithTimeout(install ? "/api/skill/install" : "/api/skill", null, { ...options, timeoutMs: LIMITS_TIMEOUT_MS });
+    if (state.skill.failed?.length) state.skillError = `Could not install everywhere. ${state.skill.failed.join(" ")}`;
+  } catch (error) {
+    if (error instanceof RequestError && error.status === 401 && handleUnauthorized()) return;
+    state.skillError = error?.message || "Could not load the skill status.";
+  } finally {
+    state.skillBusy = false;
+    syncControls();
+    renderSkillView();
+  }
+}
+
+function openSkillPage(open) {
+  state.skillOpen = open;
+  if (open) {
+    state.accessOpen = false;
+    state.newToken = null;
+  }
+  const hash = open ? "#skill" : "";
+  if (location.hash !== hash) history.pushState(null, "", `${location.pathname}${location.search}${hash}`);
+  syncControls();
+  if (open) loadSkillPage();
+  else render();
+}
+
+function skillAccountRow(account) {
+  const status = SKILL_STATUS[account.status] ?? SKILL_STATUS.missing;
+  const notes = [
+    account.folder ? `<code>${escapeHtml(account.folder)}</code>` : "",
+    account.typed ? "Type <code>/usage-limits</code> to use it" : "",
+    account.unconfirmed ? "Not confirmed that this agent reads the shared folder" : "",
+  ].filter(Boolean).join(" · ");
+  return `<tr>
+    <td class="wrap"><span class="model-cell"><span class="dot" style="--dot-color:${providerColor(account.provider)}"></span>${escapeHtml(account.label)}</span>
+      ${notes ? `<span class="skill-note">${notes}</span>` : ""}</td>
+    <td class="hide-sm">${escapeHtml(providerLabel(account.provider))}</td>
+    <td><span class="skill-status ${status.tone}">${status.text}</span></td>
+  </tr>`;
+}
+
+function skillMachine(machine, canInstall) {
+  if (!machine.accounts) {
+    return `<section class="access-card"><div class="section-head"><h2>${escapeHtml(machine.label)}</h2></div>
+      <p class="account-empty">This machine has not reported its skill status yet. Update Agent Gauge there and it will appear after the next sync.</p></section>`;
+  }
+  const ready = machine.accounts.filter((a) => a.status === "installed").length;
+  const missing = machine.accounts.filter((a) => a.status === "missing").length;
+  const action = !canInstall || !missing ? "" :
+    `<button type="button" class="btn-small primary" data-skill-install${state.skillBusy ? " disabled" : ""}>${state.skillBusy ? "Installing…" : `Install on ${plural(missing, "account", "accounts")}`}</button>`;
+  return `<section class="access-card">
+    <div class="section-head">
+      <h2>${escapeHtml(machine.label)}</h2>
+      <div class="error-banner-actions">
+        <span class="account-meta">${ready} of ${machine.accounts.length} accounts ready${canInstall ? "" : ` · synced ${escapeHtml(ago(machine.updatedAt, Date.now()))}`}</span>
+        ${action}
+      </div>
+    </div>
+    ${!canInstall && missing ? `<p class="account-empty">To add it to the missing accounts, run <code>gauge skill install</code> on that machine.</p>` : ""}
+    <div class="table-wrap"><table>
+      <thead><tr><th>Account</th><th class="hide-sm">Agent</th><th>Status</th></tr></thead>
+      <tbody>${machine.accounts.map(skillAccountRow).join("") || '<tr class="empty-row"><td colspan="3">No coding agents found on this machine.</td></tr>'}</tbody>
+    </table></div>
+  </section>`;
+}
+
+function renderSkillView() {
+  const host = $("skillView");
+  if (!state.skillOpen) return;
+  const data = state.skill;
+  const copyRow = (text) => `<li><span>${escapeHtml(text)}</span><button type="button" class="link-btn" data-copy="${escapeHtml(text)}">Copy</button></li>`;
+  const commands = [
+    ["gauge limits", "Every account and what is left"],
+    ["gauge limits --available", "Only accounts you can use now"],
+    ["gauge best", "Available accounts, soonest reset first"],
+    ["gauge skill install", "Install the skill for every account on this machine"],
+  ];
+  let coverage = "";
+  if (data) {
+    coverage = data.machines.map((m) => skillMachine(m, data.canInstall)).join("") ||
+      '<section class="access-card"><p class="account-empty">No machines have synced yet.</p></section>';
+  } else if (state.skillBusy) {
+    coverage = '<section class="loading-page" role="status"><span class="loading-spinner" aria-hidden="true"></span><span>Checking your agents…</span></section>';
+  }
+  host.innerHTML = `
+    <header class="skill-intro">
+      <h1>Usage limits skill</h1>
+      <p>Lets your coding agents check how much quota each account has left before they start work. It can only read limits.</p>
+    </header>
+    ${state.skillError ? `<p class="auth-error" role="alert">${escapeHtml(state.skillError)}</p>` : ""}
+    ${coverage}
+    <div class="skill-guide">
+      <section class="access-card">
+        <h2>Ask your agent</h2>
+        <p class="account-empty">Start a new session after installing, then ask in plain words.</p>
+        <ul class="skill-list">${SKILL_PROMPTS.map(copyRow).join("")}</ul>
+      </section>
+      <section class="access-card">
+        <h2>Or run it yourself</h2>
+        <p class="account-empty">From a source checkout, replace <code>gauge</code> with <code>node bin/gauge.js</code>.</p>
+        <ul class="skill-list">${commands.map(([cmd, about]) => `<li><span><code>${cmd}</code><small>${about}</small></span><button type="button" class="link-btn" data-copy="${cmd}">Copy</button></li>`).join("")}</ul>
+      </section>
+    </div>`;
 }
 
 const alertIcon = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/></svg>';
@@ -1788,6 +1932,7 @@ document.addEventListener("focusout", hideTooltip);
 
 function switchMetric(metric) {
   state.accessOpen = false;
+  if (state.skillOpen) openSkillPage(false);
   state.metric = metric;
   writePreference("metric", state.metric);
   syncControls();
@@ -1996,13 +2141,34 @@ $("errorView").addEventListener("click", handleErrorAction);
 $("autoRefresh").addEventListener("click", () => setAutoRefresh(!state.autoRefresh));
 $("accessBtn").addEventListener("click", () => {
   state.accessOpen = !state.accessOpen;
+  if (state.skillOpen) openSkillPage(false);
   if (!state.accessOpen) state.newToken = null;
   syncControls();
   if (state.accessOpen) loadAccessPanel();
   else render();
 });
+$("skillBtn").addEventListener("click", () => openSkillPage(!state.skillOpen));
+window.addEventListener("popstate", () => {
+  const open = location.hash === "#skill";
+  if (open !== state.skillOpen) openSkillPage(open);
+});
+$("skillView").addEventListener("click", async (event) => {
+  if (!(event.target instanceof Element)) return;
+  if (event.target.closest("[data-skill-install]")) {
+    loadSkillPage({ install: true });
+    return;
+  }
+  const copy = event.target.closest("[data-copy]");
+  if (!copy) return;
+  try {
+    await navigator.clipboard.writeText(copy.dataset.copy);
+    copy.textContent = "Copied";
+    setTimeout(() => { copy.textContent = "Copy"; }, 1500);
+  } catch { /* clipboard unavailable */ }
+});
 $("refresh").addEventListener("click", () => {
-  if (state.accessOpen) loadAccessPanel();
+  if (state.skillOpen) loadSkillPage();
+  else if (state.accessOpen) loadAccessPanel();
   else retryActiveView({ resetBackoff: true });
 });
 
@@ -2041,6 +2207,7 @@ $("authView").addEventListener("submit", async (event) => {
       state.authError = null;
       syncControls();
       renderAuthView();
+      if (state.skillOpen) loadSkillPage();
       if (state.metric === "limits") refreshLimits({ force: false, showLoading: true });
       else load();
     }
@@ -2135,7 +2302,7 @@ $("accessView").addEventListener("submit", async (event) => {
 setInterval(() => {
   if (state.mode === "cloudflare" && !state.authenticated) return;
   syncAutoRefreshStatus();
-  if (document.hidden || !state.autoRefresh || state.loading || state.bgRefreshing || state.editingRenewal || state.accessOpen) return;
+  if (document.hidden || !state.autoRefresh || state.loading || state.bgRefreshing || state.editingRenewal || state.accessOpen || state.skillOpen) return;
   if (typeof navigator !== "undefined" && navigator.onLine === false) return;
   const now = Date.now();
   const view = activeView();
@@ -2170,7 +2337,7 @@ document.addEventListener("visibilitychange", () => {
   if (document.hidden || state.loading || state.bgRefreshing) return;
   if (state.mode === "cloudflare" && !state.authenticated) return;
   syncAutoRefreshStatus();
-  if (!state.autoRefresh || state.accessOpen) return;
+  if (!state.autoRefresh || state.accessOpen || state.skillOpen) return;
   const view = activeView();
   const hasViewError = state.error && (state.error.view === view || state.error.view === "global");
   if (hasViewError) {
@@ -2223,6 +2390,7 @@ async function boot() {
   syncControls();
   renderAuthView();
   if (state.mode === "cloudflare" && !state.authenticated) return;
+  if (state.skillOpen) loadSkillPage();
   if (state.metric === "limits") {
     refreshLimits({ force: false, showLoading: true });
   } else {

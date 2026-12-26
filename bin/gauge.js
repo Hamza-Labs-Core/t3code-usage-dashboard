@@ -27,44 +27,21 @@ function runNode(scriptRelPath, args = []) {
   });
 }
 
-function installSkillInto(source, targetDir) {
-  const target = path.join(targetDir, "usage-limits");
-  fs.mkdirSync(targetDir, { recursive: true });
-  try {
-    const stat = fs.lstatSync(target);
-    if (stat.isSymbolicLink() && path.resolve(path.dirname(target), fs.readlinkSync(target)) === source) {
-      return { target, status: "already installed" };
-    }
-    return { target, status: "already exists (left untouched)" };
-  } catch {
-    try {
-      fs.symlinkSync(source, target, process.platform === "win32" ? "junction" : "dir");
-      return { target, status: "installed (symlink)" };
-    } catch {
-      fs.cpSync(source, target, { recursive: true });
-      return { target, status: "installed (copy)" };
-    }
-  }
-}
-
-function cmdSkill(rest) {
+async function cmdSkill(rest) {
   const sub = rest[0] ?? "install";
-  const source = path.join(REPO_ROOT, "skills", "usage-limits");
+  const { SKILL_SOURCE, installSkillEverywhere, printSkillResults, skillCoverage } = await import("../src/skill.js");
   if (sub === "path") {
-    console.log(source);
-    return;
-  }
-  if (sub !== "install") {
-    console.log("Usage: gauge skill install | path");
-    return;
-  }
-  const home = os.homedir();
-  const targets = [path.join(home, ".agents", "skills")];
-  if (fs.existsSync(path.join(home, ".claude"))) targets.push(path.join(home, ".claude", "skills"));
-  if (fs.existsSync(path.join(home, ".codex"))) targets.push(path.join(home, ".codex", "skills"));
-  for (const dir of targets) {
-    const res = installSkillInto(source, dir);
-    console.log(`  ${res.status}: ${res.target}`);
+    console.log(SKILL_SOURCE);
+  } else if (sub === "status") {
+    const accounts = skillCoverage({ includePaths: true });
+    if (rest.includes("--json")) console.log(JSON.stringify(accounts, null, 2));
+    else for (const a of accounts) console.log(`  ${a.label}: ${a.status}\n    ${a.folder}`);
+  } else if (sub === "install") {
+    const results = installSkillEverywhere();
+    printSkillResults(results);
+    if (results.some((r) => r.status === "failed")) process.exitCode = 1;
+  } else {
+    console.log("Usage: gauge skill install | status [--json] | path");
   }
 }
 
@@ -158,7 +135,8 @@ Usage:
   gauge best [--provider <p>] [--json]    List available providers ordered by soonest reset
   gauge usage [--days 1|7|30|90] [--json] Show cost and token summary
   gauge sync <configure|push|watch|status|install-service|uninstall-service>
-  gauge skill install                     Install usage-limits skill into local agents
+  gauge skill install                     Install the usage-limits skill for every agent account
+  gauge skill status [--json]             Show which agent accounts have it
   gauge widget [install|open]             Build and launch native macOS / Windows desktop widget
   gauge site deploy [--account <id>]      Deploy the public landing + installer Worker
   gauge self-update                       Update a managed no-clone installation
@@ -182,7 +160,7 @@ if (command === "start" || command === "serve" || command === "local") {
 } else if (command === "limits" || command === "best" || command === "usage" || command === "whoami") {
   runNode("skills/usage-limits/scripts/usage-limits.mjs", [command, ...rest]);
 } else if (command === "skill") {
-  cmdSkill(rest);
+  await cmdSkill(rest);
 } else if (command === "widget") {
   cmdWidget(rest);
 } else if (command === "self-update" || command === "update") {

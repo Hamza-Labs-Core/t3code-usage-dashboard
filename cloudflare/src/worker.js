@@ -607,6 +607,24 @@ function mergeUsageSnapshots(snapshots, days, limits, latestSyncAt) {
   };
 }
 
+const SKILL_STATUSES = new Set(["installed", "different", "missing"]);
+
+function cleanSkillAccounts(value) {
+  if (!Array.isArray(value)) return null;
+  const text = (v, max) => String(v ?? "").slice(0, max);
+  return value
+    .filter((a) => a && typeof a === "object" && SKILL_STATUSES.has(a.status))
+    .slice(0, 100)
+    .map((a) => ({
+      id: text(a.id, 128),
+      provider: text(a.provider, 40),
+      label: text(a.label, 80),
+      status: a.status,
+      ...(a.typed === true ? { typed: true } : {}),
+      ...(a.unconfirmed === true ? { unconfirmed: true } : {}),
+    }));
+}
+
 function containsSecretLeak(rawText) {
   return SECRET_LEAK_PATTERNS.some((pattern) => pattern.test(rawText));
 }
@@ -919,17 +937,19 @@ function summarizeSnapshotSpend(rows) {
           return jsonResponse(request, 400, { error: "Sync payload must include limits and/or usage snapshots." });
         }
 
+        const skill = cleanSkillAccounts(body?.skill);
         const statements = [
           env.DB.prepare(
-            `INSERT INTO machines (id, label, platform, last_sync_at, last_limits_at, last_usage_at)
-             VALUES (?, ?, ?, ?, ?, ?)
+            `INSERT INTO machines (id, label, platform, last_sync_at, last_limits_at, last_usage_at, skill_json)
+             VALUES (?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(id) DO UPDATE SET
                label = excluded.label,
                platform = COALESCE(excluded.platform, machines.platform),
                last_sync_at = excluded.last_sync_at,
                last_limits_at = COALESCE(excluded.last_limits_at, machines.last_limits_at),
-               last_usage_at = COALESCE(excluded.last_usage_at, machines.last_usage_at)`,
-          ).bind(machineId, label, platform, nowIso, hasLimits ? nowIso : null, usageKeys.length > 0 ? nowIso : null),
+               last_usage_at = COALESCE(excluded.last_usage_at, machines.last_usage_at),
+               skill_json = COALESCE(excluded.skill_json, machines.skill_json)`,
+          ).bind(machineId, label, platform, nowIso, hasLimits ? nowIso : null, usageKeys.length > 0 ? nowIso : null, skill ? JSON.stringify(skill) : null),
         ];
 
         if (hasLimits) {
@@ -1029,6 +1049,22 @@ function summarizeSnapshotSpend(rows) {
           .bind(new Date().toISOString(), id)
           .run();
         return jsonResponse(request, 200, { ok: true });
+      }
+
+      if (url.pathname === "/api/skill" && method === "GET") {
+        if (!hasScope(auth, ["owner"])) return jsonResponse(request, 403, { error: "Owner session required." });
+        const { results } = await env.DB.prepare(
+          "SELECT id, label, last_sync_at, skill_json FROM machines ORDER BY last_sync_at DESC",
+        ).all();
+        return jsonResponse(request, 200, {
+          canInstall: false,
+          machines: results.map((m) => ({
+            id: m.id,
+            label: m.label,
+            updatedAt: m.last_sync_at,
+            accounts: m.skill_json ? JSON.parse(m.skill_json) : null,
+          })),
+        });
       }
 
       if (url.pathname === "/api/machines" && method === "GET") {
