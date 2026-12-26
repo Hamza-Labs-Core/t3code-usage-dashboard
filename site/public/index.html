@@ -1,0 +1,1697 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Agent Gauge — Private, Self-Hosted AI Coding Usage Dashboard &amp; CLI</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Courier+Prime&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --bg-page: #111113;
+      --bg-window: #151517;
+      --border-window-top: #222222;
+      --bg-sidebar: #101012;
+      --bg-card: #19191b;
+      --bg-security: #18181a;
+      --bg-cmd-box: #19191c;
+      --bg-cmd-row: #18181b;
+      --bg-install: #121214;
+
+      --bg-overview: #1c1c1e;
+      --bg-tile: #1a1a1c;
+      --bg-quota: #1b1b1d;
+      --border-quota: #29292c;
+      --bg-bar: #19191b;
+      --bg-harnesses: #141416;
+      --bg-harness-active: #191919;
+      --bg-coming: #1b1b1b;
+
+      --ink-primary: #f2f2f2;
+      --ink-nav-active: #dddddd;
+      --ink-body: #888888;
+      --ink-secondary: #777777;
+      --ink-dash: #8a8d92;
+      --ink-nav-idle: #666666;
+
+      --accent: #ff6400;
+      --accent-border: #ff914b;
+      --accent-ink: #fff1df;
+
+      --status-green: #55b68f;
+      --status-grey: #bbbbbb;
+      --status-yellow: #c4b565;
+      --status-teal: #52b8a2;
+
+      --border-chip: #333333;
+      --border-hover: #555555;
+
+      --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      --font-mono: 'Courier Prime', ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html {
+      scroll-behavior: smooth;
+      background-color: var(--bg-page);
+      color: var(--ink-primary);
+      font-family: var(--font-sans);
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+    }
+
+    body {
+      background-color: var(--bg-page);
+      color: var(--ink-primary);
+      overflow-x: hidden;
+    }
+
+    a {
+      color: inherit;
+      text-decoration: none;
+    }
+
+    button {
+      font-family: inherit;
+      background: none;
+      border: none;
+      color: inherit;
+      cursor: pointer;
+    }
+
+    .container {
+      width: 100%;
+      max-width: 1024px;
+      margin: 0 auto;
+    }
+
+    /* Header */
+    .site-header {
+      height: 66px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      color: var(--ink-primary);
+    }
+
+    .brand-wordmark {
+      font-size: 20px;
+      line-height: 24px;
+      font-weight: 700;
+      letter-spacing: -0.8px;
+      color: var(--ink-primary);
+    }
+
+    .pill-orange {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      background-color: var(--accent);
+      border: 1px solid var(--accent-border);
+      border-radius: 4px;
+      padding: 10px 17px;
+      font-size: 13px;
+      line-height: 16px;
+      font-weight: 500;
+      color: var(--accent-ink);
+      transition: border-color 150ms ease, background-color 150ms ease;
+    }
+
+    .site-header .pill-orange {
+      padding: 12px 17px;
+    }
+
+    .pill-orange .pill-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      transition: transform 150ms ease;
+    }
+
+    .pill-orange:hover {
+      border-color: #ffb380;
+    }
+
+    .pill-orange:hover .pill-label {
+      transform: translateY(-1px);
+    }
+
+    .pill-orange:active .pill-label {
+      transform: translateY(0);
+      transition-duration: 100ms;
+    }
+
+    .pill-dark {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      background-color: var(--bg-cmd-box);
+      border: 1px solid var(--border-chip);
+      border-radius: 4px;
+      padding: 10px 17px;
+      font-size: 13px;
+      line-height: 16px;
+      font-weight: 500;
+      color: var(--ink-primary);
+      transition: border-color 150ms ease;
+    }
+
+    .pill-dark:hover {
+      border-color: var(--border-hover);
+    }
+
+    /* Hero */
+    .hero {
+      text-align: center;
+      padding-top: 58px;
+    }
+
+    .hero-title {
+      font-size: 48px;
+      line-height: 52px;
+      font-weight: 500;
+      letter-spacing: -1.5px;
+      color: var(--ink-primary);
+    }
+
+    .hero-desc {
+      max-width: 560px;
+      margin: 18px auto 0;
+      font-size: 15px;
+      line-height: 22px;
+      font-weight: 400;
+      color: var(--ink-body);
+    }
+
+    .hero-actions {
+      margin-top: 28px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .hero-install-label {
+      margin-top: 28px;
+      font-size: 12px;
+      line-height: 18px;
+      color: var(--ink-body);
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .hero-install-label code {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      line-height: 18px;
+      color: var(--ink-primary);
+    }
+
+    .install-strip {
+      margin: 14px auto 0;
+      max-width: 720px;
+      background-color: var(--bg-install);
+      border: 1px solid var(--border-chip);
+      border-radius: 4px;
+      padding: 10px 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      transition: border-color 120ms ease;
+    }
+
+    .install-strip:hover {
+      border-color: var(--border-hover);
+    }
+
+    .install-strip code {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      line-height: 18px;
+      color: var(--ink-body);
+      text-align: left;
+      overflow-x: auto;
+      white-space: nowrap;
+      scrollbar-width: none;
+    }
+
+    .install-strip code::-webkit-scrollbar {
+      display: none;
+    }
+
+    .copy-chip {
+      flex-shrink: 0;
+      background-color: var(--bg-cmd-box);
+      border: 1px solid var(--border-chip);
+      border-radius: 3px;
+      padding: 4px 8px;
+      font-size: 11px;
+      line-height: 14px;
+      font-weight: 400;
+      color: var(--ink-secondary);
+      transition: border-color 120ms ease, color 120ms ease;
+    }
+
+    .copy-chip:hover {
+      border-color: var(--border-hover);
+      color: var(--ink-primary);
+    }
+
+    .copy-chip.copied {
+      border-color: var(--status-green);
+      color: var(--status-green);
+    }
+
+    /* Dashboard Preview */
+    .dashboard-wrap {
+      width: 100%;
+      max-width: 1110px;
+      margin: 52px auto 0;
+      position: relative;
+    }
+
+    .dashboard-window {
+      position: relative;
+      width: 100%;
+      min-height: 508px;
+      background-color: var(--bg-window);
+      border-radius: 12px;
+      border-top: 1px solid var(--border-window-top);
+      display: flex;
+      overflow: hidden;
+    }
+
+    .dashboard-fade {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: 170px;
+      background: linear-gradient(to bottom, rgba(17, 17, 19, 0) 0%, rgba(17, 17, 19, 0.85) 68%, #111113 100%);
+      pointer-events: none;
+      z-index: 2;
+    }
+
+    .dash-sidebar {
+      width: 210px;
+      flex-shrink: 0;
+      background-color: var(--bg-sidebar);
+      padding: 18px 16px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      border-right: 1px solid #1a1a1d;
+    }
+
+    .dash-brand {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 15px;
+      line-height: 20px;
+      font-weight: 600;
+      letter-spacing: -0.4px;
+      color: var(--ink-primary);
+    }
+
+    .dash-section-label {
+      margin-top: 22px;
+      font-size: 11px;
+      line-height: 14px;
+      font-weight: 400;
+      color: var(--ink-secondary);
+    }
+
+    .dash-nav {
+      margin-top: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      list-style: none;
+    }
+
+    .dash-nav-item {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      font-size: 12px;
+      line-height: 16px;
+      color: var(--ink-dash);
+    }
+
+    .dash-nav-item.active {
+      color: var(--ink-nav-active);
+      font-weight: 500;
+    }
+
+    .dash-nav-item svg {
+      width: 14px;
+      height: 14px;
+      flex-shrink: 0;
+    }
+
+    .dash-sidebar-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 10px;
+      line-height: 14px;
+      color: var(--ink-secondary);
+      padding-top: 16px;
+    }
+
+    .status-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      display: inline-block;
+      flex-shrink: 0;
+    }
+
+    .dot-green { background-color: var(--status-green); }
+    .dot-yellow { background-color: var(--status-yellow); }
+    .dot-teal { background-color: var(--status-teal); }
+
+    .dash-main {
+      flex: 1;
+      min-width: 0;
+      padding: 22px 26px;
+    }
+
+    .dash-topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+      line-height: 15px;
+      color: var(--ink-dash);
+      gap: 12px;
+    }
+
+    .dash-topbar-meta {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--ink-dash);
+    }
+
+    .dash-overview {
+      margin-top: 14px;
+      background-color: var(--bg-overview);
+      border: 1px solid var(--border-quota);
+      border-radius: 8px;
+      padding: 14px 16px;
+    }
+
+    .dash-overview-head {
+      font-size: 12px;
+      line-height: 16px;
+      font-weight: 500;
+      color: var(--ink-primary);
+    }
+
+    .dash-overview-head span {
+      font-weight: 400;
+      color: var(--ink-secondary);
+    }
+
+    .gauge-grid {
+      margin-top: 14px;
+      display: grid;
+      grid-template-columns: repeat(7, 1fr);
+      gap: 12px;
+    }
+
+    .agent-tile {
+      background-color: var(--bg-tile);
+      border-radius: 6px;
+      padding: 10px 8px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+    }
+
+    .gauge-svg {
+      width: 61px;
+      height: 61px;
+      display: block;
+    }
+
+    .gauge-track {
+      fill: none;
+      stroke: #2a2a2e;
+      stroke-width: 3;
+      stroke-linecap: round;
+    }
+
+    .gauge-arc {
+      fill: none;
+      stroke-width: 3;
+      stroke-linecap: round;
+    }
+
+    .gauge-val {
+      margin-top: 8px;
+      font-family: var(--font-mono);
+      font-size: 20px;
+      line-height: 24px;
+      font-weight: 400;
+      color: var(--ink-primary);
+    }
+
+    .gauge-val.overage {
+      color: var(--accent);
+    }
+
+    .gauge-val.empty {
+      color: var(--ink-secondary);
+    }
+
+    .gauge-tool {
+      margin-top: 4px;
+      font-size: 10px;
+      line-height: 14px;
+      color: var(--ink-body);
+      white-space: nowrap;
+    }
+
+    .gauge-plan {
+      font-size: 9px;
+      line-height: 13px;
+      color: var(--ink-secondary);
+    }
+
+    .dash-lower {
+      margin-top: 16px;
+      display: grid;
+      grid-template-columns: 2fr 1fr;
+      gap: 16px;
+    }
+
+    .cost-card {
+      background-color: var(--bg-quota);
+      border: 1px solid var(--border-quota);
+      border-radius: 8px;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+
+    .dash-card-label {
+      font-size: 11px;
+      line-height: 15px;
+      color: var(--ink-body);
+    }
+
+    .cost-bar-track {
+      margin-top: 10px;
+      height: 26px;
+      background-color: var(--bg-bar);
+      border-radius: 4px;
+      overflow: hidden;
+    }
+
+    .cost-bar-fill {
+      height: 100%;
+      width: 62%;
+      background-color: var(--status-green);
+      border-radius: 4px;
+      transform-origin: left center;
+    }
+
+    .cost-figures {
+      margin-top: 12px;
+      display: flex;
+      align-items: baseline;
+      gap: 6px;
+    }
+
+    .cost-amount {
+      font-family: var(--font-mono);
+      font-size: 13px;
+      line-height: 18px;
+      color: var(--ink-primary);
+    }
+
+    .cost-est {
+      font-size: 11px;
+      line-height: 15px;
+      color: var(--ink-secondary);
+    }
+
+    .dash-right-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .harnesses-card {
+      background-color: var(--bg-harnesses);
+      border: 1px solid var(--border-quota);
+      border-radius: 8px;
+      padding: 12px 14px;
+    }
+
+    .harness-list {
+      margin-top: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      list-style: none;
+    }
+
+    .harness-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 5px 8px;
+      border-radius: 4px;
+      font-size: 11px;
+      line-height: 15px;
+      color: var(--ink-dash);
+    }
+
+    .harness-row.is-active {
+      background-color: var(--bg-harness-active);
+      color: var(--ink-primary);
+    }
+
+    .harness-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .harness-status {
+      font-size: 10px;
+      color: var(--ink-secondary);
+    }
+
+    .harness-row.is-active .harness-status {
+      color: var(--status-green);
+    }
+
+    .coming-card {
+      background-color: var(--bg-coming);
+      border: 1px solid var(--border-quota);
+      border-radius: 8px;
+      padding: 12px 14px;
+    }
+
+    .coming-list {
+      margin-top: 8px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px 12px;
+      font-size: 11px;
+      line-height: 15px;
+      color: var(--ink-secondary);
+    }
+
+    /* Navigation Row */
+    .section-nav {
+      margin-top: 64px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 48px;
+      flex-wrap: wrap;
+    }
+
+    .section-nav a {
+      font-size: 16px;
+      line-height: 30px;
+      font-weight: 500;
+      color: var(--ink-nav-idle);
+      transition: color 150ms ease;
+    }
+
+    .section-nav a:hover,
+    .section-nav a:focus-visible {
+      color: var(--ink-nav-active);
+    }
+
+    /* Sections */
+    .section-block {
+      margin-top: 96px;
+    }
+
+    .section-heading {
+      font-size: 38px;
+      line-height: 44px;
+      font-weight: 500;
+      letter-spacing: -1px;
+      color: var(--ink-primary);
+      text-align: center;
+    }
+
+    .section-lead {
+      margin-top: 14px;
+      font-size: 13px;
+      line-height: 19px;
+      font-weight: 400;
+      color: var(--ink-body);
+      text-align: center;
+    }
+
+    .section-intro {
+      margin-top: 14px;
+      font-size: 14px;
+      line-height: 21px;
+      font-weight: 400;
+      color: var(--ink-body);
+      text-align: center;
+    }
+
+    /* Why Agent Gauge */
+    .feature-grid {
+      margin-top: 38px;
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 16px;
+    }
+
+    .feature-card {
+      background-color: var(--bg-card);
+      border-radius: 6px;
+      padding: 22px;
+      min-height: 198px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+    }
+
+    .card-icon {
+      width: 28px;
+      height: 28px;
+      color: var(--ink-body);
+      flex-shrink: 0;
+    }
+
+    .feature-card h3 {
+      margin-top: 20px;
+      font-size: 16px;
+      line-height: 22px;
+      font-weight: 500;
+      color: var(--ink-primary);
+    }
+
+    .feature-card p {
+      margin-top: 8px;
+      font-size: 13px;
+      line-height: 19.5px;
+      font-weight: 400;
+      color: var(--ink-body);
+    }
+
+    /* Quick Start */
+    .setup-grid {
+      margin-top: 38px;
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 16px;
+    }
+
+    .setup-card {
+      background-color: var(--bg-card);
+      border-radius: 6px;
+      padding: 24px;
+      min-height: 300px;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .setup-card-head {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+    }
+
+    .setup-card-head h3 {
+      margin-top: 20px;
+      font-size: 16px;
+      line-height: 22px;
+      font-weight: 500;
+      color: var(--ink-primary);
+    }
+
+    .setup-steps {
+      margin-top: 38px;
+      display: flex;
+      flex-direction: column;
+      gap: 38px;
+    }
+
+    .setup-step p {
+      font-size: 13px;
+      line-height: 19.5px;
+      color: var(--ink-body);
+    }
+
+    .setup-cmd {
+      margin-top: 14px;
+      background-color: var(--bg-install);
+      border: 1px solid var(--border-chip);
+      border-radius: 4px;
+      padding: 10px 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      transition: border-color 120ms ease;
+    }
+
+    .setup-cmd:hover {
+      border-color: var(--border-hover);
+    }
+
+    .setup-cmd-text {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      line-height: 18px;
+      color: var(--ink-primary);
+      overflow-x: auto;
+      white-space: nowrap;
+      scrollbar-width: none;
+    }
+
+    .setup-cmd-text::-webkit-scrollbar {
+      display: none;
+    }
+
+    /* Common Commands */
+    .commands-block {
+      margin-top: 38px;
+    }
+
+    .commands-heading {
+      font-size: 16px;
+      line-height: 22px;
+      font-weight: 500;
+      color: var(--ink-primary);
+    }
+
+    .commands-box {
+      margin-top: 14px;
+      background-color: var(--bg-cmd-box);
+      border-radius: 4px;
+      padding: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .command-row {
+      background-color: var(--bg-cmd-row);
+      border: 1px solid transparent;
+      border-radius: 4px;
+      padding: 10px 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      cursor: pointer;
+      transition: border-color 120ms ease;
+    }
+
+    .command-row:hover {
+      border-color: var(--border-hover);
+    }
+
+    .command-row code {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      line-height: 18px;
+      color: var(--ink-primary);
+    }
+
+    /* Security Grid */
+    .security-grid {
+      margin-top: 38px;
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 16px;
+    }
+
+    .security-card {
+      background-color: var(--bg-security);
+      border-radius: 6px;
+      padding: 24px;
+      min-height: 238px;
+    }
+
+    .security-card h3 {
+      margin-top: 18px;
+      font-size: 13px;
+      line-height: 19px;
+      font-weight: 500;
+      color: var(--ink-primary);
+    }
+
+    .security-paragraphs {
+      margin-top: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .security-paragraphs p {
+      font-size: 13px;
+      line-height: 19.5px;
+      color: var(--ink-body);
+    }
+
+    /* Closing CTA */
+    .closing-cta {
+      padding: 120px 0 96px;
+      text-align: center;
+    }
+
+    .closing-cta .pill-orange {
+      margin-top: 28px;
+    }
+
+    /* Footer */
+    .site-footer {
+      padding: 32px 0 48px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      line-height: 18px;
+      color: var(--ink-body);
+    }
+
+    .site-footer a:hover {
+      color: var(--ink-primary);
+    }
+
+    /* Motion */
+    .js-animate .hero-title {
+      opacity: 0;
+      transform: translateY(8px);
+      transition: opacity 400ms cubic-bezier(0.22, 1, 0.36, 1), transform 400ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .js-animate .hero-title.is-visible {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    .js-animate .hero-fade {
+      opacity: 0;
+      transition: opacity 300ms ease-out 80ms;
+    }
+
+    .js-animate .hero-fade.is-visible {
+      opacity: 1;
+    }
+
+    .js-animate .dashboard-wrap {
+      opacity: 0;
+      transform: translateY(16px);
+      transition: opacity 600ms cubic-bezier(0.22, 1, 0.36, 1) 200ms, transform 600ms cubic-bezier(0.22, 1, 0.36, 1) 200ms;
+    }
+
+    .js-animate .dashboard-wrap.is-visible {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    .js-animate .reveal-fade {
+      opacity: 0;
+      transition: opacity 300ms ease-out;
+    }
+
+    .js-animate .reveal-fade.is-visible {
+      opacity: 1;
+    }
+
+    .js-animate .reveal-rise {
+      opacity: 0;
+      transform: translateY(12px);
+      transition: opacity 450ms cubic-bezier(0.22, 1, 0.36, 1), transform 450ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .js-animate .reveal-rise.is-visible {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      html {
+        scroll-behavior: auto;
+      }
+      .js-animate .hero-title,
+      .js-animate .hero-fade,
+      .js-animate .dashboard-wrap,
+      .js-animate .reveal-fade,
+      .js-animate .reveal-rise {
+        opacity: 1 !important;
+        transform: none !important;
+        transition: none !important;
+      }
+      .gauge-arc,
+      .cost-bar-fill {
+        transition: none !important;
+      }
+    }
+
+    /* Responsive */
+    @media (max-width: 1100px) {
+      .container {
+        padding-left: 24px;
+        padding-right: 24px;
+      }
+      .dashboard-wrap {
+        padding-left: 24px;
+        padding-right: 24px;
+      }
+    }
+
+    @media (max-width: 760px) {
+      .container,
+      .dashboard-wrap {
+        padding-left: 20px;
+        padding-right: 20px;
+      }
+
+      .hero-title {
+        font-size: 36px;
+        line-height: 40px;
+      }
+
+      .hero-desc {
+        font-size: 14px;
+        line-height: 21px;
+      }
+
+      .section-heading {
+        font-size: 30px;
+        line-height: 36px;
+      }
+
+      .dash-sidebar {
+        width: 112px;
+        padding: 14px 10px;
+      }
+
+      .dash-nav-item {
+        font-size: 10px;
+        gap: 6px;
+      }
+
+      .dash-main {
+        padding: 14px;
+      }
+
+      .dash-topbar {
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 4px;
+      }
+
+      .gauge-grid {
+        grid-template-columns: repeat(2, 1fr);
+        gap: 10px;
+      }
+
+      .gauge-svg {
+        width: 44px;
+        height: 44px;
+      }
+
+      .dash-lower {
+        grid-template-columns: 1fr;
+      }
+
+      .section-nav {
+        gap: 20px;
+      }
+
+      .section-nav a {
+        font-size: 12px;
+      }
+
+      .feature-grid,
+      .setup-grid,
+      .security-grid {
+        grid-template-columns: 1fr;
+      }
+
+      .install-strip code,
+      .setup-cmd-text,
+      .command-row code {
+        font-size: 11px;
+      }
+
+      .site-footer {
+        flex-direction: column;
+        gap: 8px;
+        text-align: center;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header class="site-header">
+      <a href="#" class="brand" aria-label="Agent Gauge home">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#f2f2f2" stroke-width="3" stroke-linecap="round" aria-hidden="true">
+          <path d="M18.36 18.36A9 9 0 1 1 20.49 9" />
+        </svg>
+        <span class="brand-wordmark">gauge</span>
+      </a>
+      <a href="https://github.com/Hamza-Labs-Core/t3code-usage-dashboard" target="_blank" rel="noopener noreferrer" class="pill-orange">
+        <span class="pill-label">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z" />
+          </svg>
+          agent-gauge on GitHub
+        </span>
+      </a>
+    </header>
+
+    <section class="hero">
+      <h1 class="hero-title">Agent Gauge</h1>
+      <p class="hero-desc hero-fade">The private, self-hosted dashboard and CLI for AI coding usage, cost, and live plan limits. Works with Claude Code, Codex, T3 Code, OpenCode, Antigravity, Kimi Code, and Z.ai. Local or cloud. MIT.</p>
+      <div class="hero-actions hero-fade">
+        <a href="#quick-start" class="pill-orange"><span class="pill-label">Get Started</span></a>
+        <a href="https://github.com/Hamza-Labs-Core/t3code-usage-dashboard" target="_blank" rel="noopener noreferrer" class="pill-dark">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z" />
+          </svg>
+          View on GitHub
+        </a>
+      </div>
+      <div class="hero-install-label hero-fade">
+        <span>Install (macOS / Linux &amp; Windows PowerShell):</span>
+      </div>
+      <div class="install-strip">
+        <code>curl -fsSL https://raw.githubusercontent.com/Hamza-Labs-Core/t3code-usage-dashboard/main/install.sh | bash</code>
+        <button type="button" class="copy-chip" data-copy="curl -fsSL https://raw.githubusercontent.com/Hamza-Labs-Core/t3code-usage-dashboard/main/install.sh | bash">Copy</button>
+      </div>
+      <div class="install-strip">
+        <code>irm https://raw.githubusercontent.com/Hamza-Labs-Core/t3code-usage-dashboard/main/install.ps1 | iex</code>
+        <button type="button" class="copy-chip" data-copy="irm https://raw.githubusercontent.com/Hamza-Labs-Core/t3code-usage-dashboard/main/install.ps1 | iex">Copy</button>
+      </div>
+    </section>
+  </div>
+
+  <!-- Dashboard Preview -->
+  <div class="dashboard-wrap" role="region" aria-label="Agent Gauge live dashboard preview">
+    <div class="dashboard-window">
+      <aside class="dash-sidebar">
+        <div>
+          <div class="dash-brand">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#f2f2f2" stroke-width="3" stroke-linecap="round" aria-hidden="true">
+              <path d="M18.36 18.36A9 9 0 1 1 20.49 9" />
+            </svg>
+            <span>gauge</span>
+          </div>
+          <div class="dash-section-label">Overview</div>
+          <ul class="dash-nav">
+            <li class="dash-nav-item active">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 14l4-4" />
+                <path d="M3.34 19a10 10 0 1 1 17.32 0" />
+              </svg>
+              <span>Dashboard</span>
+            </li>
+            <li class="dash-nav-item">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <line x1="8" y1="6" x2="21" y2="6" />
+                <line x1="8" y1="12" x2="21" y2="12" />
+                <line x1="8" y1="18" x2="21" y2="18" />
+                <line x1="3" y1="6" x2="3.01" y2="6" />
+                <line x1="3" y1="12" x2="3.01" y2="12" />
+                <line x1="3" y1="18" x2="3.01" y2="18" />
+              </svg>
+              <span>Agents</span>
+            </li>
+            <li class="dash-nav-item">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
+                <circle cx="9" cy="7" r="4" />
+                <path d="M23 21v-2a4 4 0 0 0-3-3.87" />
+                <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+              </svg>
+              <span>Accounts</span>
+            </li>
+            <li class="dash-nav-item">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="3" />
+                <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+              </svg>
+              <span>Settings</span>
+            </li>
+            <li class="dash-nav-item">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
+                <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />
+              </svg>
+              <span>Docs</span>
+            </li>
+          </ul>
+        </div>
+        <div class="dash-sidebar-footer">
+          <span>Local</span>
+          <span class="status-dot dot-teal" aria-hidden="true"></span>
+        </div>
+      </aside>
+
+      <div class="dash-main">
+        <div class="dash-topbar">
+          <span>Dashboard</span>
+          <span class="dash-topbar-meta">Last synced 2m ago · Resets in 2h 13m</span>
+        </div>
+
+        <div class="dash-overview">
+          <div class="dash-overview-head">Overview <span>· Updated 2m ago</span></div>
+          <div class="gauge-grid">
+            <!-- 1: Claude Code 79% -->
+            <div class="agent-tile">
+              <svg class="gauge-svg" viewBox="0 0 61 61" aria-hidden="true">
+                <circle class="gauge-track" cx="30.5" cy="30.5" r="27.5" stroke-dasharray="134.39 38.4" transform="rotate(130 30.5 30.5)" />
+                <circle class="gauge-arc" data-pct="0.79" cx="30.5" cy="30.5" r="27.5" stroke="#55b68f" stroke-dasharray="134.39 172.79" stroke-dashoffset="28.22" transform="rotate(130 30.5 30.5)" />
+              </svg>
+              <div class="gauge-val">79%</div>
+              <div class="gauge-tool">Claude Code</div>
+              <div class="gauge-plan">Max</div>
+            </div>
+            <!-- 2: Codex 89% -->
+            <div class="agent-tile">
+              <svg class="gauge-svg" viewBox="0 0 61 61" aria-hidden="true">
+                <circle class="gauge-track" cx="30.5" cy="30.5" r="27.5" stroke-dasharray="134.39 38.4" transform="rotate(130 30.5 30.5)" />
+                <circle class="gauge-arc" data-pct="0.89" cx="30.5" cy="30.5" r="27.5" stroke="#55b68f" stroke-dasharray="134.39 172.79" stroke-dashoffset="14.78" transform="rotate(130 30.5 30.5)" />
+              </svg>
+              <div class="gauge-val">89%</div>
+              <div class="gauge-tool">Codex</div>
+              <div class="gauge-plan">Pro</div>
+            </div>
+            <!-- 3: T3 Code 97% -->
+            <div class="agent-tile">
+              <svg class="gauge-svg" viewBox="0 0 61 61" aria-hidden="true">
+                <circle class="gauge-track" cx="30.5" cy="30.5" r="27.5" stroke-dasharray="134.39 38.4" transform="rotate(130 30.5 30.5)" />
+                <circle class="gauge-arc" data-pct="0.97" cx="30.5" cy="30.5" r="27.5" stroke="#55b68f" stroke-dasharray="134.39 172.79" stroke-dashoffset="4.03" transform="rotate(130 30.5 30.5)" />
+              </svg>
+              <div class="gauge-val">97%</div>
+              <div class="gauge-tool">T3 Code</div>
+              <div class="gauge-plan">Pro</div>
+            </div>
+            <!-- 4: Antigravity 143 -->
+            <div class="agent-tile">
+              <svg class="gauge-svg" viewBox="0 0 61 61" aria-hidden="true">
+                <circle class="gauge-track" cx="30.5" cy="30.5" r="27.5" stroke-dasharray="134.39 38.4" transform="rotate(130 30.5 30.5)" />
+                <circle class="gauge-arc" data-pct="1" cx="30.5" cy="30.5" r="27.5" stroke="#ff6400" stroke-dasharray="134.39 172.79" stroke-dashoffset="0" transform="rotate(130 30.5 30.5)" />
+              </svg>
+              <div class="gauge-val overage">143</div>
+              <div class="gauge-tool">Antigravity</div>
+              <div class="gauge-plan">Pro</div>
+            </div>
+            <!-- 5: Claude 8% -->
+            <div class="agent-tile">
+              <svg class="gauge-svg" viewBox="0 0 61 61" aria-hidden="true">
+                <circle class="gauge-track" cx="30.5" cy="30.5" r="27.5" stroke-dasharray="134.39 38.4" transform="rotate(130 30.5 30.5)" />
+                <circle class="gauge-arc" data-pct="0.08" cx="30.5" cy="30.5" r="27.5" stroke="#bbbbbb" stroke-dasharray="134.39 172.79" stroke-dashoffset="123.64" transform="rotate(130 30.5 30.5)" />
+              </svg>
+              <div class="gauge-val">8%</div>
+              <div class="gauge-tool">Claude</div>
+              <div class="gauge-plan">Max</div>
+            </div>
+            <!-- 6: Kimi Code 7% -->
+            <div class="agent-tile">
+              <svg class="gauge-svg" viewBox="0 0 61 61" aria-hidden="true">
+                <circle class="gauge-track" cx="30.5" cy="30.5" r="27.5" stroke-dasharray="134.39 38.4" transform="rotate(130 30.5 30.5)" />
+                <circle class="gauge-arc" data-pct="0.07" cx="30.5" cy="30.5" r="27.5" stroke="#55b68f" stroke-dasharray="134.39 172.79" stroke-dashoffset="124.98" transform="rotate(130 30.5 30.5)" />
+              </svg>
+              <div class="gauge-val">7%</div>
+              <div class="gauge-tool">Kimi Code</div>
+              <div class="gauge-plan">Pro</div>
+            </div>
+            <!-- 7: Codex Pro (no gauge) -->
+            <div class="agent-tile">
+              <div class="gauge-svg" aria-hidden="true"></div>
+              <div class="gauge-val empty">—</div>
+              <div class="gauge-tool">Codex</div>
+              <div class="gauge-plan">Pro</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="dash-lower">
+          <div class="cost-card">
+            <div>
+              <div class="dash-card-label">Estimated Cost</div>
+              <div class="cost-bar-track">
+                <div class="cost-bar-fill" id="costBarFill"></div>
+              </div>
+            </div>
+            <div class="cost-figures">
+              <span class="cost-amount">$186.40</span>
+              <span class="cost-est">of $300 est.</span>
+            </div>
+          </div>
+
+          <div class="dash-right-stack">
+            <div class="harnesses-card">
+              <div class="dash-card-label">Active Harnesses</div>
+              <ul class="harness-list">
+                <li class="harness-row is-active">
+                  <span class="harness-left"><span class="status-dot dot-green"></span>T3 Code</span>
+                  <span class="harness-status">Active</span>
+                </li>
+                <li class="harness-row">
+                  <span class="harness-left"><span class="status-dot dot-yellow"></span>Codex</span>
+                  <span class="harness-status">Review</span>
+                </li>
+                <li class="harness-row">
+                  <span class="harness-left"><span class="status-dot dot-yellow"></span>OpenCode</span>
+                  <span class="harness-status">Upcoming</span>
+                </li>
+              </ul>
+            </div>
+
+            <div class="coming-card">
+              <div class="dash-card-label">Coming Soon</div>
+              <div class="coming-list">
+                <span>Cursor</span>
+                <span>Warp</span>
+                <span>Trae</span>
+                <span>Antigravity</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="dashboard-fade" aria-hidden="true"></div>
+    </div>
+  </div>
+
+  <div class="container">
+    <!-- Navigation Row -->
+    <nav class="section-nav" aria-label="Page sections">
+      <a href="#why">Why Agent Gauge</a>
+      <a href="#quick-start">Quick Start</a>
+      <a href="#commands">Commands</a>
+      <a href="#security">Security</a>
+      <a href="#get-started">Get Started</a>
+    </nav>
+
+    <!-- Why Agent Gauge -->
+    <section id="why" class="section-block">
+      <h2 class="section-heading">Why Agent Gauge</h2>
+      <p class="section-lead">Agent Gauge gives you real-time visibility into AI coding usage, costs, and limits — across every tool, in one place.</p>
+
+      <div class="feature-grid">
+        <article class="feature-card reveal-fade">
+          <svg class="card-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="13" r="8" />
+            <path d="M12 9v4l2 2" />
+            <path d="M9 2h6" />
+            <path d="M12 2v3" />
+          </svg>
+          <h3>Live Quota Tracking</h3>
+          <p>Monitor usage windows for Claude Code, Codex, T3 Code, OpenCode, Antigravity, Kimi Code, and Z.ai — with reset timers so you know exactly when your quota refills.</p>
+        </article>
+
+        <article class="feature-card reveal-fade">
+          <svg class="card-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="9" />
+            <path d="M12 7v10" />
+            <path d="M15 9.5a2.5 2.5 0 0 0-2.5-1.5h-1a2 2 0 0 0 0 4h1a2 2 0 0 1 0 4h-1A2.5 2.5 0 0 1 9 14.5" />
+          </svg>
+          <h3>Cost Visibility</h3>
+          <p>See estimated API cost across providers and accounts. Understand where your budget goes.</p>
+        </article>
+
+        <article class="feature-card reveal-fade">
+          <svg class="card-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="7.5" cy="15.5" r="4.5" />
+            <path d="M21 2l-9.6 9.6" />
+            <path d="M15.5 7.5l3 3L22 7l-3-3" />
+          </svg>
+          <h3>API Key Management</h3>
+          <p>Add provider keys for Anthropic, OpenAI, Gemini, and Kimi. Agent Gauge never stores secrets — it reads from your environment.</p>
+        </article>
+
+        <article class="feature-card reveal-fade">
+          <svg class="card-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="2" y="3" width="20" height="14" rx="2" />
+            <line x1="8" y1="21" x2="16" y2="21" />
+            <line x1="12" y1="17" x2="12" y2="21" />
+            <polyline points="9 10 11 12 15 8" />
+          </svg>
+          <h3>Self-Hosted Control</h3>
+          <p>Runs entirely in your browser or on your own Cloudflare Worker. No third-party servers, no telemetry, no phone home.</p>
+        </article>
+
+        <article class="feature-card reveal-fade">
+          <svg class="card-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3" />
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+          </svg>
+          <h3>Works with Your Tools</h3>
+          <p>Drop into Claude Code, Codex, T3 Code, OpenCode, Antigravity, Kimi Code, or Z.ai. Agent Gauge reads local logs and live provider quotas directly.</p>
+        </article>
+
+        <article class="feature-card reveal-fade">
+          <svg class="card-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="7" r="4" />
+            <path d="M5 21v-2a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v2" />
+            <path d="M12 14v7" />
+          </svg>
+          <h3>Agent Skill Integration</h3>
+          <p>A built-in usage-limits skill lets any harness check remaining limits and pick the best provider before starting work.</p>
+        </article>
+      </div>
+    </section>
+
+    <!-- Quick Start -->
+    <section id="quick-start" class="section-block">
+      <h2 class="section-heading">Quick Start</h2>
+      <p class="section-intro">Two ways to run Agent Gauge — locally in seconds, or self-hosted on Cloudflare.</p>
+
+      <div class="setup-grid">
+        <article class="setup-card reveal-rise">
+          <div class="setup-card-head">
+            <svg class="card-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="2" y="3" width="20" height="14" rx="2" />
+              <line x1="8" y1="21" x2="16" y2="21" />
+              <line x1="12" y1="17" x2="12" y2="21" />
+            </svg>
+            <h3>Local Setup</h3>
+          </div>
+          <div class="setup-steps">
+            <div class="setup-step">
+              <p>Start the local dashboard — no API keys required to begin.</p>
+              <div class="setup-cmd">
+                <span class="setup-cmd-text">gauge start</span>
+                <button type="button" class="copy-chip" data-copy="gauge start">Copy</button>
+              </div>
+            </div>
+            <div class="setup-step">
+              <p>Open the dashboard in your browser.</p>
+              <div class="setup-cmd">
+                <span class="setup-cmd-text">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#8a8d92" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="2" y="3" width="20" height="14" rx="2" />
+                    <path d="M10 10l4-4" />
+                    <path d="M10 6h4v4" />
+                    <line x1="8" y1="21" x2="16" y2="21" />
+                    <line x1="12" y1="17" x2="12" y2="21" />
+                  </svg>
+                  http://127.0.0.1:4789
+                </span>
+                <button type="button" class="copy-chip" data-copy="http://127.0.0.1:4789">Copy</button>
+              </div>
+            </div>
+          </div>
+        </article>
+
+        <article class="setup-card reveal-rise" style="transition-delay: 80ms;">
+          <div class="setup-card-head">
+            <svg class="card-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="4" y="2" width="16" height="20" rx="2" />
+              <line x1="8" y1="7" x2="16" y2="7" />
+              <line x1="8" y1="11" x2="16" y2="11" />
+              <circle cx="12" cy="17" r="1" />
+            </svg>
+            <h3>Self-Hosted Setup</h3>
+          </div>
+          <div class="setup-steps">
+            <div class="setup-step">
+              <p>Deploy to your own Cloudflare account in one command.</p>
+              <div class="setup-cmd">
+                <span class="setup-cmd-text">gauge host</span>
+                <button type="button" class="copy-chip" data-copy="gauge host">Copy</button>
+              </div>
+            </div>
+            <div class="setup-step">
+              <p>Background sync keeps usage up to date across machines.</p>
+              <div class="setup-cmd">
+                <span class="setup-cmd-text">macOS LaunchAgent · Linux systemd · Windows Task</span>
+                <button type="button" class="copy-chip" data-copy="gauge sync">Copy</button>
+              </div>
+            </div>
+          </div>
+        </article>
+      </div>
+
+      <!-- Common Commands -->
+      <div id="commands" class="commands-block reveal-rise">
+        <h3 class="commands-heading">Common Commands</h3>
+        <div class="commands-box">
+          <div class="command-row" data-copy="gauge start">
+            <code>gauge start</code>
+            <button type="button" class="copy-chip" data-copy="gauge start">Copy</button>
+          </div>
+          <div class="command-row" data-copy="gauge host">
+            <code>gauge host</code>
+            <button type="button" class="copy-chip" data-copy="gauge host">Copy</button>
+          </div>
+          <div class="command-row" data-copy="gauge limits">
+            <code>gauge limits</code>
+            <button type="button" class="copy-chip" data-copy="gauge limits">Copy</button>
+          </div>
+          <div class="command-row" data-copy="gauge best">
+            <code>gauge best</code>
+            <button type="button" class="copy-chip" data-copy="gauge best">Copy</button>
+          </div>
+          <div class="command-row" data-copy="gauge sync">
+            <code>gauge sync</code>
+            <button type="button" class="copy-chip" data-copy="gauge sync">Copy</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Self-Hosting & Security -->
+    <section id="security" class="section-block">
+      <h2 class="section-heading">Self-Hosting &amp; Security</h2>
+      <p class="section-intro">Agent Gauge is built for people who want full control over their data. No third-party servers. No telemetry. No phone home.</p>
+
+      <div class="security-grid">
+        <article class="security-card reveal-fade">
+          <svg class="card-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M16 16l-4-4-4 4" />
+            <path d="M12 12v9" />
+            <path d="M20.39 18.39A5 5 0 0 0 18 9h-1.26A8 8 0 1 0 3 16.3" />
+          </svg>
+          <h3>Cloudflare Deployment</h3>
+          <div class="security-paragraphs">
+            <p>One-command deploy to your own Cloudflare account.</p>
+            <p>Includes a Cloudflare Worker + D1 database. Works on Workers Free plan.</p>
+            <p>Background sync via macOS LaunchAgent, Linux systemd, or Windows Scheduled Task.</p>
+          </div>
+        </article>
+
+        <article class="security-card reveal-fade">
+          <svg class="card-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="7.5" cy="15.5" r="4.5" />
+            <path d="M21 2l-9.6 9.6" />
+            <path d="M15.5 7.5l3 3L22 7l-3-3" />
+          </svg>
+          <h3>Secure Authentication</h3>
+          <div class="security-paragraphs">
+            <p>Owner-only login with PBKDF2 passphrase hashing.</p>
+            <p>HttpOnly, Secure session cookies.</p>
+            <p>Revocable Bearer tokens with least-privilege scopes: sync, limits:read, usage:read.</p>
+          </div>
+        </article>
+
+        <article class="security-card reveal-fade">
+          <svg class="card-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+            <polyline points="9 12 11 14 15 10" />
+          </svg>
+          <h3>No Data Leaves Your Machine</h3>
+          <div class="security-paragraphs">
+            <p>Zero raw prompts, transcripts, or code content are stored.</p>
+            <p>Only aggregated usage counts and cost estimates.</p>
+            <p>Provider API keys are never stored — read from environment only.</p>
+          </div>
+        </article>
+
+        <article class="security-card reveal-fade">
+          <svg class="card-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polygon points="12 2 2 7 12 12 22 7 12 2" />
+            <polyline points="2 12 12 17 22 12" />
+            <polyline points="2 17 12 22 22 17" />
+          </svg>
+          <h3>Open Source (MIT)</h3>
+          <div class="security-paragraphs">
+            <p>Full source code on GitHub. Audit everything.</p>
+            <p>No telemetry. No analytics. No tracking.</p>
+            <p>Bring your own Cloudflare account. You own the infrastructure.</p>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <!-- Closing CTA -->
+    <section id="get-started" class="closing-cta">
+      <h2 class="section-heading">Get Started with Agent Gauge</h2>
+      <p class="section-intro">Open source. Self-hosted. MIT licensed.</p>
+      <a href="https://github.com/Hamza-Labs-Core/t3code-usage-dashboard" target="_blank" rel="noopener noreferrer" class="pill-orange">
+        <span class="pill-label">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z" />
+          </svg>
+          agent-gauge on GitHub
+        </span>
+      </a>
+    </section>
+
+    <!-- Footer -->
+    <footer class="site-footer">
+      <span>© 2026 Agent Gauge · MIT License</span>
+      <a href="https://github.com/Hamza-Labs-Core/t3code-usage-dashboard" target="_blank" rel="noopener noreferrer">GitHub</a>
+    </footer>
+  </div>
+
+  <script>
+    (function () {
+      const reducedMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      const ARC_LEN = 134.39;
+
+      // Copy-to-clipboard handler
+      function copyText(text, chipEl) {
+        if (!text) return;
+        const done = function () {
+          if (!chipEl) return;
+          const prev = chipEl.dataset.prevLabel || chipEl.textContent;
+          chipEl.dataset.prevLabel = prev;
+          chipEl.textContent = 'Copied';
+          chipEl.classList.add('copied');
+          clearTimeout(chipEl._copyTimer);
+          chipEl._copyTimer = setTimeout(function () {
+            chipEl.textContent = prev;
+            chipEl.classList.remove('copied');
+          }, 1200);
+        };
+
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(done).catch(done);
+        } else {
+          const ta = document.createElement('textarea');
+          ta.value = text;
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          try { document.execCommand('copy'); } catch (e) {}
+          document.body.removeChild(ta);
+          done();
+        }
+      }
+
+      document.querySelectorAll('.copy-chip').forEach(function (btn) {
+        btn.addEventListener('click', function (e) {
+          e.stopPropagation();
+          copyText(btn.getAttribute('data-copy'), btn);
+        });
+      });
+
+      document.querySelectorAll('.command-row').forEach(function (row) {
+        row.addEventListener('click', function () {
+          const chip = row.querySelector('.copy-chip');
+          copyText(row.getAttribute('data-copy'), chip);
+        });
+      });
+
+      if (reducedMotion) return;
+
+      // Enable entrance & scroll choreography
+      document.documentElement.classList.add('js-animate');
+
+      const arcs = document.querySelectorAll('.gauge-arc');
+      const costBar = document.getElementById('costBarFill');
+
+      // Prepare gauges at 0 before sweeping
+      arcs.forEach(function (arc) {
+        arc.style.strokeDashoffset = String(ARC_LEN);
+      });
+      if (costBar) {
+        costBar.style.transform = 'scaleX(0)';
+      }
+
+      // On-load entrance
+      requestAnimationFrame(function () {
+        requestAnimationFrame(function () {
+          const heroTitle = document.querySelector('.hero-title');
+          if (heroTitle) heroTitle.classList.add('is-visible');
+
+          document.querySelectorAll('.hero-fade').forEach(function (el) {
+            el.classList.add('is-visible');
+          });
+
+          const dash = document.querySelector('.dashboard-wrap');
+          if (dash) dash.classList.add('is-visible');
+
+          // Sweep gauges left to right after dashboard begins settling
+          setTimeout(function () {
+            arcs.forEach(function (arc, idx) {
+              const pct = parseFloat(arc.getAttribute('data-pct') || '0');
+              const targetOffset = ARC_LEN * (1 - pct);
+              arc.style.transition = 'stroke-dashoffset 700ms cubic-bezier(0.22, 1, 0.36, 1) ' + (idx * 60) + 'ms';
+              arc.style.strokeDashoffset = targetOffset.toFixed(2);
+            });
+            if (costBar) {
+              costBar.style.transition = 'transform 700ms cubic-bezier(0.22, 1, 0.36, 1)';
+              costBar.style.transform = 'scaleX(1)';
+            }
+          }, 420);
+        });
+      });
+
+      // Scroll reveals
+      if ('IntersectionObserver' in window) {
+        const featureCards = Array.from(document.querySelectorAll('.feature-card'));
+        featureCards.forEach(function (card, i) {
+          card.style.transitionDelay = (i * 50) + 'ms';
+        });
+
+        const io = new IntersectionObserver(function (entries) {
+          entries.forEach(function (entry) {
+            if (entry.isIntersecting) {
+              entry.target.classList.add('is-visible');
+              io.unobserve(entry.target);
+            }
+          });
+        }, { threshold: 0.12 });
+
+        document.querySelectorAll('.reveal-fade, .reveal-rise').forEach(function (el) {
+          io.observe(el);
+        });
+      } else {
+        document.querySelectorAll('.reveal-fade, .reveal-rise').forEach(function (el) {
+          el.classList.add('is-visible');
+        });
+      }
+    })();
+  </script>
+</body>
+</html>
