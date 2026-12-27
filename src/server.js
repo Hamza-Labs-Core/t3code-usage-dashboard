@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { collectAllUsage, readPricing, readT3Settings } from "./collectors.js";
 import { knownLimitAccountIds, readLimits } from "./limits.js";
 import { saveRenewalOverride } from "./renewals.js";
-import { installSkillEverywhere, skillCoverage } from "./skill.js";
+import { installSkillEverywhere, skillCoverage, syncSkillTargets } from "./skill.js";
 import { aggregateRecords } from "./usage.js";
 import { safeError } from "./util.js";
 
@@ -159,6 +159,11 @@ async function widgetSummary(url) {
 }
 
 function skillPage() {
+  try {
+    syncSkillTargets();
+  } catch {
+    // Best-effort auto-install for newly added accounts.
+  }
   return {
     canInstall: true,
     machines: [{
@@ -296,12 +301,26 @@ const server = http.createServer(async (request, response) => {
 const portArgument = process.argv.indexOf("--port");
 const port = Number(portArgument >= 0 ? process.argv[portArgument + 1] : process.env.PORT ?? 4789);
 const host = "127.0.0.1";
+const skillSyncInterval = setInterval(() => {
+  try {
+    syncSkillTargets();
+  } catch {
+    // Best-effort periodic check for new agent accounts.
+  }
+}, 60_000);
+skillSyncInterval.unref();
+
 server.listen(Number.isInteger(port) ? port : 4789, host, () => {
   const address = server.address();
   console.log(`Usage dashboard: http://${host}:${typeof address === "object" && address ? address.port : port}`);
   // Warm limits asynchronously after listen; avoid synchronous disk scans at boot so /api/health
   // and /api/limits always respond immediately.
   setTimeout(async () => {
+    try {
+      syncSkillTargets();
+    } catch {
+      // Best-effort skill sync for new accounts.
+    }
     try {
       await readLimits(readT3Settings(), false);
     } catch {
@@ -310,5 +329,8 @@ server.listen(Number.isInteger(port) ? port : 4789, host, () => {
   }, 50).unref();
 });
 for (const signal of ["SIGINT", "SIGTERM"]) {
-  process.on(signal, () => server.close(() => process.exit(0)));
+  process.on(signal, () => {
+    clearInterval(skillSyncInterval);
+    server.close(() => process.exit(0));
+  });
 }

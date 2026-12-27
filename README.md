@@ -48,7 +48,7 @@ gauge skill status   # Show which agent accounts have it
 
 ### Agent skill coverage
 
-`gauge skill install` covers every account it finds: each Claude and Codex folder (T3 Code accounts and folders such as `~/.claude-work`), OpenCode, Antigravity, Gemini CLI, Kimi Code, and the GLM agent. Rerun it after adding an account. The dashboard's **Skill** page (`/#skill`) shows what is installed on each machine; the local dashboard can also install it.
+`gauge skill install` covers every account it finds: each Claude and Codex folder (T3 Code accounts and folders such as `~/.claude-work`), OpenCode, Antigravity, Gemini CLI, Kimi Code, and the GLM agent. Once installed, the background sync automatically installs the skill into any new accounts you add later, while leaving alone any account you removed it from manually. The dashboard's **Skill** page (`/#skill`) shows what is installed on each machine; the local dashboard can also install it.
 
 ### Day-2 & multi-machine commands
 

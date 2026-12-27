@@ -574,7 +574,7 @@ test("skill coverage is synced per machine, cleaned, and visible only to the own
   assert.equal((await push({
     machineId: "mac",
     skill: [
-      { id: "a", provider: "claude", label: "Claude Work", status: "missing", folder: "/Users/someone/.claude-work" },
+      { id: "a", provider: "claude", label: "Claude Work", status: "missing", removed: true, folder: "/Users/someone/.claude-work" },
       { id: "b", provider: "claude", label: "Bad", status: "<img>" },
     ],
   })).status, 200);
@@ -583,7 +583,7 @@ test("skill coverage is synced per machine, cleaned, and visible only to the own
   const { json } = await callWorker(env, "/api/skill", { headers });
   const byId = Object.fromEntries(json.machines.map((m) => [m.id, m.accounts]));
   assert.equal(byId.old, null);
-  assert.deepEqual(byId.mac, [{ id: "a", provider: "claude", label: "Claude Work", status: "missing" }]);
+  assert.deepEqual(byId.mac, [{ id: "a", provider: "claude", label: "Claude Work", status: "missing", removed: true }]);
   const readAuth = { Authorization: `Bearer ${await mint("limits:read")}` };
   assert.equal((await callWorker(env, "/api/skill", { headers: readAuth })).status, 403);
   assert.equal((await callWorker(env, "/api/skill")).status, 401);

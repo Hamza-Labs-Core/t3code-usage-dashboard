@@ -620,6 +620,7 @@ function cleanSkillAccounts(value) {
       provider: text(a.provider, 40),
       label: text(a.label, 80),
       status: a.status,
+      ...(a.removed === true ? { removed: true } : {}),
       ...(a.typed === true ? { typed: true } : {}),
       ...(a.unconfirmed === true ? { unconfirmed: true } : {}),
     }));

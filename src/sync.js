@@ -10,6 +10,7 @@ import { Writable } from "node:stream";
 import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { syncSkillTargets } from "./skill.js";
 import { buildSyncPayload } from "./sync-payload.js";
 
 const execFileAsync = promisify(execFile);
@@ -197,6 +198,16 @@ async function cmdConfigure(args) {
 }
 
 async function pushOnce(creds, { limitsOnly = false, days = [1, 7, 30, 90], force = false } = {}) {
+  try {
+    const installed = syncSkillTargets().filter((r) => r.changed);
+    if (installed.length > 0) {
+      console.log(
+        `[${new Date().toISOString()}] Auto-installed usage-limits skill for: ${installed.flatMap((r) => r.labels).join(", ")}`,
+      );
+    }
+  } catch (error) {
+    console.error(`[${new Date().toISOString()}] Skill auto-install check failed: ${error.message}`);
+  }
   const payload = await buildSyncPayload({
     machineId: creds.machineId,
     machineLabel: creds.machineLabel,

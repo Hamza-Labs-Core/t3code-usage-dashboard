@@ -865,6 +865,7 @@ function skillAccountRow(account) {
   const status = SKILL_STATUS[account.status] ?? SKILL_STATUS.missing;
   const notes = [
     account.folder ? `<code>${escapeHtml(account.folder)}</code>` : "",
+    account.removed ? "Removed manually (auto-install skipped)" : "",
     account.typed ? "Type <code>/usage-limits</code> to use it" : "",
     account.unconfirmed ? "Not confirmed that this agent reads the shared folder" : "",
   ].filter(Boolean).join(" · ");
@@ -922,7 +923,7 @@ function renderSkillView() {
   host.innerHTML = `
     <header class="skill-intro">
       <h1>Usage limits skill</h1>
-      <p>Lets your coding agents check how much quota each account has left before they start work. It can only read limits.</p>
+      <p>Lets your coding agents check how much quota each account has left before they start work. It can only read limits. New accounts are added automatically while background sync runs.</p>
     </header>
     ${state.skillError ? `<p class="auth-error" role="alert">${escapeHtml(state.skillError)}</p>` : ""}
     ${coverage}

@@ -35,7 +35,10 @@ async function cmdSkill(rest) {
   } else if (sub === "status") {
     const accounts = skillCoverage({ includePaths: true });
     if (rest.includes("--json")) console.log(JSON.stringify(accounts, null, 2));
-    else for (const a of accounts) console.log(`  ${a.label}: ${a.status}\n    ${a.folder}`);
+    else for (const a of accounts) {
+      const note = a.removed ? " (removed manually; auto-install skipped)" : "";
+      console.log(`  ${a.label}: ${a.status}${note}\n    ${a.folder}`);
+    }
   } else if (sub === "install") {
     const results = installSkillEverywhere();
     printSkillResults(results);

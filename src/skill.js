@@ -1,18 +1,21 @@
 // Where each coding agent looks for skills, and whether usage-limits is installed there.
 // Shared by the CLI, Cloudflare setup, the sync client, and the local dashboard.
 
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expandHome, instanceEnvValue, readT3Settings } from "./collectors.js";
 import { config } from "./config.js";
-import { safeError, stat } from "./util.js";
+import { readJson, safeError, stat } from "./util.js";
 
 export const SKILL_NAME = "usage-limits";
 export const SKILL_SOURCE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "skills", SKILL_NAME);
 
 const SHARED_DIR = path.join(config.home, ".agents", "skills");
+const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const isDir = (dir) => Boolean(stat(dir)?.isDirectory());
+const skillStateFile = () => path.join(config.stateDir, "skill-state.json");
 
 function realpath(target) {
   try {
@@ -20,6 +23,61 @@ function realpath(target) {
   } catch {
     return null;
   }
+}
+
+// Stable key for a skills directory even before the skills/ subfolder exists.
+function dirKey(dir) {
+  const resolved = realpath(dir);
+  if (resolved) return resolved;
+  const parent = realpath(path.dirname(dir));
+  return parent ? path.join(parent, path.basename(dir)) : path.resolve(dir);
+}
+
+function isDanglingSymlink(target) {
+  return Boolean(fs.lstatSync(target, { throwIfNoEntry: false })?.isSymbolicLink());
+}
+
+function cleanDirMap(value) {
+  const map = Object.create(null);
+  if (!value || typeof value !== "object" || Array.isArray(value)) return map;
+  for (const [key, ts] of Object.entries(value)) {
+    if (!FORBIDDEN_KEYS.has(key) && typeof ts === "string") map[key] = ts;
+  }
+  return map;
+}
+
+function readSkillState() {
+  const raw = readJson(skillStateFile(), null);
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  return {
+    version: 1,
+    autoInstall: raw.autoInstall !== false,
+    installed: cleanDirMap(raw.installed),
+    removed: cleanDirMap(raw.removed),
+  };
+}
+
+function writeSkillState(state) {
+  const file = skillStateFile();
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.${crypto.randomUUID()}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify({
+    version: 1,
+    autoInstall: state.autoInstall !== false,
+    installed: state.installed,
+    removed: state.removed,
+  }, null, 2) + "\n");
+  fs.renameSync(tmp, file);
+}
+
+function targetFolders(settings) {
+  const folders = new Map([[dirKey(SHARED_DIR), { dir: SHARED_DIR, labels: ["Shared agents folder"] }]]);
+  for (const { dir, label } of skillTargets(settings)) {
+    const key = dirKey(dir);
+    if (!folders.has(key)) folders.set(key, { dir, labels: [] });
+    folders.get(key).labels.push(label);
+  }
+  return folders;
 }
 
 // One entry per installed agent account. Claude and Codex keep skills per account folder;
@@ -133,18 +191,134 @@ export function installSkillInto(dir, source = SKILL_SOURCE) {
 }
 
 export function installSkillEverywhere(settings = readT3Settings(), source = SKILL_SOURCE) {
-  const folders = new Map([[SHARED_DIR, ["Shared agents folder"]]]);
-  for (const { dir, label } of skillTargets(settings)) {
-    if (!folders.has(dir)) folders.set(dir, []);
-    folders.get(dir).push(label);
-  }
-  return [...folders].map(([dir, labels]) => {
+  const nowIso = new Date().toISOString();
+  const state = readSkillState() ?? {
+    version: 1,
+    autoInstall: true,
+    installed: Object.create(null),
+    removed: Object.create(null),
+  };
+  state.autoInstall = true;
+
+  const results = [...targetFolders(settings)].map(([key, { dir, labels }]) => {
     try {
-      return { labels, ...installSkillInto(dir, source) };
+      const res = installSkillInto(dir, source);
+      if (res.status === "installed") {
+        state.installed[key] = res.changed ? nowIso : (state.installed[key] ?? nowIso);
+        delete state.removed[key];
+      }
+      return { labels, ...res };
     } catch (error) {
       return { labels, target: path.join(dir, SKILL_NAME), status: "failed", changed: false, error: safeError(error) };
     }
   });
+
+  try {
+    writeSkillState(state);
+  } catch {
+    // Best-effort state persistence; install results still stand.
+  }
+  return results;
+}
+
+// Automatically installs the skill into newly discovered account folders while
+// respecting accounts where the user manually removed it.
+export function syncSkillTargets(settings = readT3Settings(), source = SKILL_SOURCE) {
+  const folders = targetFolders(settings);
+  let state = readSkillState();
+  let dirty = false;
+
+  if (!state) {
+    const anyInstalled = [...folders.values()].some(({ dir }) => skillStatus(dir, source) === "installed");
+    if (!anyInstalled) return [];
+    state = {
+      version: 1,
+      autoInstall: true,
+      installed: Object.create(null),
+      removed: Object.create(null),
+    };
+    dirty = true;
+  }
+
+  if (state.autoInstall === false) return [];
+
+  const nowIso = new Date().toISOString();
+  const results = [];
+
+  for (const [key, { dir, labels }] of folders) {
+    const target = path.join(dir, SKILL_NAME);
+    const status = skillStatus(dir, source);
+
+    if (status === "installed") {
+      if (!state.installed[key]) {
+        state.installed[key] = nowIso;
+        dirty = true;
+      }
+      if (state.removed[key]) {
+        delete state.removed[key];
+        dirty = true;
+      }
+      results.push({ labels, target, status: "installed", changed: false });
+      continue;
+    }
+
+    if (status === "different") {
+      results.push({ labels, target, status: "different", changed: false });
+      continue;
+    }
+
+    // status === "missing"
+    if (isDanglingSymlink(target)) {
+      // A broken symlink means the repo moved, not that the user removed it.
+      try {
+        const res = installSkillInto(dir, source);
+        if (res.status === "installed") {
+          state.installed[key] = nowIso;
+          delete state.removed[key];
+          dirty = true;
+        }
+        results.push({ labels, ...res });
+      } catch (error) {
+        results.push({ labels, target, status: "failed", changed: false, error: safeError(error) });
+      }
+      continue;
+    }
+
+    if (state.removed[key]) {
+      results.push({ labels, target, status: "skipped", changed: false });
+      continue;
+    }
+
+    if (state.installed[key]) {
+      // We previously installed it here and now it is gone: remember the manual removal.
+      delete state.installed[key];
+      state.removed[key] = nowIso;
+      dirty = true;
+      results.push({ labels, target, status: "skipped", changed: false });
+      continue;
+    }
+
+    // Never seen before: install automatically for this new account.
+    try {
+      const res = installSkillInto(dir, source);
+      if (res.status === "installed") {
+        state.installed[key] = nowIso;
+        dirty = true;
+      }
+      results.push({ labels, ...res });
+    } catch (error) {
+      results.push({ labels, target, status: "failed", changed: false, error: safeError(error) });
+    }
+  }
+
+  if (dirty) {
+    try {
+      writeSkillState(state);
+    } catch {
+      // Best-effort state persistence.
+    }
+  }
+  return results;
 }
 
 export const tildePath = (file) =>
@@ -152,15 +326,23 @@ export const tildePath = (file) =>
 
 // Folder paths stay on this machine unless asked for.
 export function skillCoverage({ settings = readT3Settings(), includePaths = false } = {}) {
-  return skillTargets(settings).map(({ dir, provider, id, label, typed, unconfirmed }) => ({
-    id,
-    provider,
-    label,
-    status: skillStatus(dir),
-    ...(typed ? { typed: true } : {}),
-    ...(unconfirmed ? { unconfirmed: true } : {}),
-    ...(includePaths ? { folder: tildePath(dir) } : {}),
-  }));
+  const state = readSkillState();
+  return skillTargets(settings).map(({ dir, provider, id, label, typed, unconfirmed }) => {
+    const status = skillStatus(dir);
+    const key = dirKey(dir);
+    const removed = status === "missing" && !isDanglingSymlink(path.join(dir, SKILL_NAME)) &&
+      Boolean(state?.removed?.[key] || state?.installed?.[key]);
+    return {
+      id,
+      provider,
+      label,
+      status,
+      ...(removed ? { removed: true } : {}),
+      ...(typed ? { typed: true } : {}),
+      ...(unconfirmed ? { unconfirmed: true } : {}),
+      ...(includePaths ? { folder: tildePath(dir) } : {}),
+    };
+  });
 }
 
 export function printSkillResults(results) {
