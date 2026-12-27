@@ -477,7 +477,7 @@ async function cmdInit(args) {
   }
 
   if (!args.yes && process.stdin.isTTY && !saved.databaseId) {
-    console.log(`\nAgent Gauge will create in your Cloudflare account${accountId ? ` (${accountId})` : ""}:`);
+    console.log("\nAgent Gauge will create in your Cloudflare account:");
     console.log(`  - D1 database: ${name}`);
     console.log(`  - Worker:      ${name} (Static Assets + API, works on Workers Free plan)`);
     console.log(`  - Host:        ${customDomain ? `https://${customDomain}` : `https://${name}.<subdomain>.workers.dev`}`);

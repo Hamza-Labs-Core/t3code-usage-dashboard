@@ -371,8 +371,14 @@ WantedBy=default.target
 
   if (process.platform === "win32") {
     const taskName = "AgentGaugeSync";
-    const argStr = [scriptPath, "watch", ...extraFlags].map((s) => `"${String(s).replace(/"/g, '\\"')}"`).join(" ");
-    const tr = `"${process.execPath}" ${argStr}`;
+    const quoteWinTaskArg = (value) => {
+      const str = String(value);
+      if (/["\r\n]/.test(str) || str.endsWith("\\")) {
+        throw new Error("Unsupported character in Windows scheduled task argument.");
+      }
+      return `"${str}"`;
+    };
+    const tr = [process.execPath, scriptPath, "watch", ...extraFlags].map(quoteWinTaskArg).join(" ");
     await execFileAsync("schtasks.exe", ["/Create", "/F", "/SC", "ONLOGON", "/TN", taskName, "/TR", tr]);
     await execFileAsync("schtasks.exe", ["/Run", "/TN", taskName]).catch(() => {});
     console.log(`Installed and started Windows Scheduled Task (${taskName}).`);
