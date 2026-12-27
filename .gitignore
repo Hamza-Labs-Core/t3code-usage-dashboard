@@ -1,4 +1,15 @@
 node_modules/
 .DS_Store
 *.log
-*.tmp
+cloudflare/wrangler.jsonc
+cloudflare/.dev.vars
+cloudflare/.wrangler/
+site/wrangler.jsonc
+site/.wrangler/
+site/public/install.sh
+site/public/install.ps1
+site/public/SKILL.md
+widgets/macos/build/
+widgets/macos/AgentGauge.xcodeproj/
+widgets/windows/*/bin/
+widgets/windows/*/obj/

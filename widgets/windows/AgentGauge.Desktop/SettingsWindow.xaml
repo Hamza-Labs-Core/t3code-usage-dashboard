@@ -1,0 +1,35 @@
+<Window x:Class="AgentGauge.Desktop.SettingsWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Agent Gauge Settings"
+        Width="390"
+        SizeToContent="Height"
+        Background="#151517"
+        Foreground="#F2F2F2"
+        WindowStartupLocation="CenterOwner"
+        ResizeMode="NoResize">
+  <StackPanel Margin="16">
+    <TextBlock Text="Server URL" Foreground="#888888" FontSize="11" Margin="0,0,0,4" />
+    <TextBox x:Name="ServerUrlBox" Background="#1A1A1C" Foreground="#F2F2F2" BorderBrush="#29292C" Padding="6,5" FontFamily="Cascadia Mono, Consolas" FontSize="12" Margin="0,0,0,10" />
+
+    <TextBlock Text="Read Token (for Cloudflare Worker — DPAPI encrypted on disk)" Foreground="#888888" FontSize="11" Margin="0,0,0,4" />
+    <PasswordBox x:Name="TokenBox" Background="#1A1A1C" Foreground="#F2F2F2" BorderBrush="#29292C" Padding="6,5" FontFamily="Cascadia Mono, Consolas" FontSize="12" Margin="0,0,0,10" />
+
+    <CheckBox x:Name="ShowSpendCheck" Content="Show Today / 7-day spend (requires local server or usage:read token)" Foreground="#F2F2F2" FontSize="11" Margin="0,0,0,6" />
+    <CheckBox x:Name="AlwaysOnTopCheck" Content="Keep widget always on top" Foreground="#F2F2F2" FontSize="11" Margin="0,0,0,6" />
+    <CheckBox x:Name="StartWithWindowsCheck" Content="Start Agent Gauge Widget when Windows starts" Foreground="#F2F2F2" FontSize="11" Margin="0,0,0,12" />
+
+    <TextBlock x:Name="ValidationText" Foreground="#FF6400" FontSize="11" TextWrapping="Wrap" Visibility="Collapsed" Margin="0,0,0,8" />
+
+    <Grid>
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="*" />
+        <ColumnDefinition Width="Auto" />
+        <ColumnDefinition Width="Auto" />
+      </Grid.ColumnDefinitions>
+      <Button Content="Use Local" Click="UseLocal_Click" Background="#1A1A1C" Foreground="#F2F2F2" BorderBrush="#29292C" Padding="10,5" FontSize="11" HorizontalAlignment="Left" />
+      <Button Grid.Column="1" Content="Cancel" Click="Cancel_Click" Background="#1A1A1C" Foreground="#888888" BorderBrush="#29292C" Padding="12,5" FontSize="11" Margin="0,0,8,0" />
+      <Button Grid.Column="2" Content="Save" Click="Save_Click" Background="#FF6400" Foreground="#FFF1DF" BorderBrush="#FF914B" Padding="14,5" FontSize="11" FontWeight="SemiBold" />
+    </Grid>
+  </StackPanel>
+</Window>

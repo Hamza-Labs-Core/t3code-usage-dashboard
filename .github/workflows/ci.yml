@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+      - run: npm ci
+      - run: npm run check
+      - run: bash -n install.sh
+      - run: npm test
+
+  macos-widget:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install xcodegen
+      - working-directory: widgets/macos
+        run: |
+          xcodegen generate
+          xcodebuild -project AgentGauge.xcodeproj -scheme AgentGauge -configuration Release -derivedDataPath build CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO build
+
+  windows-widget:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "9.0.x"
+      - working-directory: widgets/windows
+        run: |
+          dotnet build AgentGaugeWidget.sln -c Release
+          dotnet run --project AgentGauge.Core.Tests -c Release --no-build
