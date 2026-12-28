@@ -256,8 +256,9 @@ async function startWorkerServer() {
       res.writeHead(wRes.status, outHeaders);
       res.end(Buffer.from(await wRes.arrayBuffer()));
     } catch (err) {
+      console.error(err);
       res.writeHead(500, { "Content-Type": "text/plain" });
-      res.end(String(err));
+      res.end("Internal test server error");
     }
   });
 
