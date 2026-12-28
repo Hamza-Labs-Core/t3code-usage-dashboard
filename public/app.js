@@ -664,42 +664,67 @@ function renderAuthView() {
   const host = $("authView");
   if (!host) return;
   if (state.mode !== "cloudflare" || state.authenticated) {
-    host.innerHTML = "";
+    if (host.dataset.authMode) {
+      host.innerHTML = "";
+      delete host.dataset.authMode;
+    }
     return;
   }
-  const errHtml = state.authError ? `<p class="auth-error" role="alert">${escapeHtml(state.authError)}</p>` : "";
-  const disabled = state.authBusy ? " disabled" : "";
-  if (!state.configured) {
-    host.innerHTML = `<section class="auth-card">
-      <h1>Complete owner setup</h1>
-      <p>Set your owner passphrase using your one-time <code>SETUP_TOKEN</code> Worker secret, or configure <code>OWNER_PASSPHRASE_HASH</code> via <code>npm run cf:hash-passphrase</code>.</p>
-      <form class="auth-form" data-auth-setup-form>
-        <label class="auth-field">
-          <span>Setup token</span>
-          <input type="password" name="setupToken" autocomplete="off" required${disabled}>
-        </label>
-        <label class="auth-field">
-          <span>New owner passphrase (min 12 chars)</span>
-          <input type="password" name="passphrase" minlength="12" autocomplete="new-password" required${disabled}>
-        </label>
-        ${errHtml}
-        <button type="submit" class="btn-small primary"${disabled}>${state.authBusy ? "Saving…" : "Save owner passphrase"}</button>
-      </form>
-    </section>`;
-    return;
+  const desiredMode = state.configured ? "login" : "setup";
+  // Mount the auth form once and update busy/error state in place.
+  // Replacing <form> via innerHTML during submit detaches the active element and triggers
+  // Safari AutoFill crashes when WBSAutoFillJavaScriptInjectionController fills or submits.
+  if (host.dataset.authMode !== desiredMode) {
+    host.dataset.authMode = desiredMode;
+    if (desiredMode === "setup") {
+      host.innerHTML = `<section class="auth-card">
+        <h1>Complete owner setup</h1>
+        <p>Set your owner passphrase using your one-time <code>SETUP_TOKEN</code> Worker secret, or configure <code>OWNER_PASSPHRASE_HASH</code> via <code>npm run cf:hash-passphrase</code>.</p>
+        <form id="auth-setup-form" class="auth-form" method="post" action="/api/auth/setup" data-auth-setup-form>
+          <input type="text" id="auth-setup-username" name="username" value="owner" autocomplete="username" tabindex="-1" aria-hidden="true" class="sr-only">
+          <label class="auth-field" for="auth-setup-token">
+            <span>Setup token</span>
+            <input type="password" id="auth-setup-token" name="setupToken" autocomplete="off" required>
+          </label>
+          <label class="auth-field" for="auth-setup-passphrase">
+            <span>New owner passphrase (min 12 chars)</span>
+            <input type="password" id="auth-setup-passphrase" name="passphrase" minlength="12" autocomplete="new-password" required>
+          </label>
+          <p class="auth-error" role="alert" data-auth-error hidden></p>
+          <button type="submit" class="btn-small primary" data-auth-submit>Save owner passphrase</button>
+        </form>
+      </section>`;
+    } else {
+      host.innerHTML = `<section class="auth-card">
+        <h1>Sign in to Usage Dashboard</h1>
+        <p>Private self-hosted dashboard. Only the owner can view usage and manage sync or agent tokens.</p>
+        <form id="auth-login-form" class="auth-form" method="post" action="/api/auth/login" data-auth-login-form>
+          <input type="text" id="auth-username" name="username" value="owner" autocomplete="username" tabindex="-1" aria-hidden="true" class="sr-only">
+          <label class="auth-field" for="auth-passphrase">
+            <span>Owner passphrase</span>
+            <input type="password" id="auth-passphrase" name="passphrase" autocomplete="current-password" required>
+          </label>
+          <p class="auth-error" role="alert" data-auth-error hidden></p>
+          <button type="submit" class="btn-small primary" data-auth-submit>Sign in</button>
+        </form>
+      </section>`;
+    }
   }
-  host.innerHTML = `<section class="auth-card">
-    <h1>Sign in to Usage Dashboard</h1>
-    <p>Private self-hosted dashboard. Only the owner can view usage and manage sync or agent tokens.</p>
-    <form class="auth-form" data-auth-login-form>
-      <label class="auth-field">
-        <span>Owner passphrase</span>
-        <input type="password" name="passphrase" autocomplete="current-password" required autofocus${disabled}>
-      </label>
-      ${errHtml}
-      <button type="submit" class="btn-small primary"${disabled}>${state.authBusy ? "Signing in…" : "Sign in"}</button>
-    </form>
-  </section>`;
+  const errEl = host.querySelector("[data-auth-error]");
+  if (errEl) {
+    errEl.textContent = state.authError ?? "";
+    errEl.hidden = !state.authError;
+  }
+  const submitBtn = host.querySelector("[data-auth-submit]");
+  if (submitBtn) {
+    submitBtn.disabled = state.authBusy;
+    submitBtn.textContent = desiredMode === "setup"
+      ? (state.authBusy ? "Saving…" : "Save owner passphrase")
+      : (state.authBusy ? "Signing in…" : "Sign in");
+  }
+  for (const input of host.querySelectorAll('input[type="password"]')) {
+    input.readOnly = state.authBusy;
+  }
 }
 
 async function loadAccessPanel() {
@@ -727,6 +752,9 @@ async function loadAccessPanel() {
 function renderAccessView() {
   const host = $("accessView");
   if (!host || !state.accessOpen) return;
+  const prevForm = host.querySelector("[data-create-token-form]");
+  const draftName = state.newToken ? "" : (prevForm?.querySelector('input[name="name"]')?.value ?? "");
+  const draftScope = state.newToken ? "sync" : (prevForm?.querySelector('select[name="scope"]')?.value ?? "sync");
   const origin = window.location.origin;
   const reveal = state.newToken ? (() => {
     const cmd = state.newToken.scope === "sync"
@@ -778,14 +806,14 @@ function renderAccessView() {
       <form class="access-form" data-create-token-form>
         <label class="auth-field">
           <span>Token name</span>
-          <input type="text" name="name" placeholder="e.g. Mac Studio sync or Agent skill" maxlength="64" required>
+          <input type="text" name="name" placeholder="e.g. Mac Studio sync or Agent skill" maxlength="64" value="${escapeHtml(draftName)}" required>
         </label>
         <label class="auth-field">
           <span>Scope</span>
           <select name="scope">
-            <option value="sync">sync (push snapshots only)</option>
-            <option value="limits:read">limits:read (agent skill — limits only)</option>
-            <option value="usage:read">usage:read (limits + usage summary)</option>
+            <option value="sync"${draftScope === "sync" ? " selected" : ""}>sync (push snapshots only)</option>
+            <option value="limits:read"${draftScope === "limits:read" ? " selected" : ""}>limits:read (agent skill — limits only)</option>
+            <option value="usage:read"${draftScope === "usage:read" ? " selected" : ""}>usage:read (limits + usage summary)</option>
           </select>
         </label>
         <button type="submit" class="btn-small primary">Create token</button>
@@ -2180,10 +2208,11 @@ $("authView").addEventListener("submit", async (event) => {
   if (!loginForm && !setupForm) return;
   event.preventDefault();
   if (state.authBusy) return;
+  // Read form values before changing form state so inputs remain intact during submission.
+  const data = new FormData(event.target);
   state.authBusy = true;
   state.authError = null;
   renderAuthView();
-  const data = new FormData(event.target);
   try {
     if (setupForm) {
       await fetchJsonWithTimeout("/api/auth/setup", null, {
