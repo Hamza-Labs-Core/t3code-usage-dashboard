@@ -1148,10 +1148,97 @@ export function readStandaloneCodexUsage(sinceMs, settings = {}, { scannedFiles 
   };
 }
 
+const OPENCODE_GATEWAYS = new Set(["opencode", "opencode-go"]);
+const OPENCODE_DB_NAME = /^opencode(?:-[a-zA-Z0-9_-]+)?\.db$/;
+
+function parseOpenCodeMessage(rawData, fallback = {}) {
+  if (typeof rawData !== "string" || !rawData.includes('"tokens"')) return null;
+  let d;
+  try {
+    d = JSON.parse(rawData);
+  } catch {
+    return null;
+  }
+  if (!d || typeof d !== "object" || Array.isArray(d)) return null;
+  if (d.role !== undefined && d.role !== "assistant") return null;
+  const tokens = d.tokens;
+  if (!tokens || typeof tokens !== "object") return null;
+  const modelId =
+    (typeof d.model?.id === "string" && d.model.id) ||
+    (typeof d.model?.modelID === "string" && d.model.modelID) ||
+    (typeof d.modelID === "string" && d.modelID) ||
+    "";
+  const providerId =
+    (typeof d.model?.providerID === "string" && d.model.providerID) ||
+    (typeof d.providerID === "string" && d.providerID) ||
+    "";
+  if (!modelId) return null;
+  const happenedAt =
+    typeof d.time?.created === "number" && Number.isFinite(d.time.created)
+      ? d.time.created
+      : Number(fallback.timestampMs);
+  if (!Number.isFinite(happenedAt)) return null;
+
+  const input = tokenCount(tokens.input);
+  const reasoning = tokenCount(tokens.reasoning);
+  // OpenCode stores reasoning separately from output; total billed output includes reasoning.
+  const output = tokenCount(tokens.output) + reasoning;
+  const cacheRead = tokenCount(tokens.cache?.read);
+  const cacheWrite = tokenCount(tokens.cache?.write);
+  if (input + output + cacheRead + cacheWrite === 0) return null;
+
+  const id = fallback.id || (typeof d.id === "string" ? d.id : "");
+  const sessionId = fallback.sessionId || (typeof d.sessionID === "string" ? d.sessionID : "");
+  const free = OPENCODE_GATEWAYS.has(providerId) && modelId.endsWith("-free");
+  const rateModel = providerId === "opencode-go" && !modelId.includes("/") ? `opencode_go/${modelId}` : undefined;
+  const cost = d.cost;
+
+  return {
+    provider: "opencode",
+    timestampMs: happenedAt,
+    model: modelId,
+    ...(rateModel ? { rateModel } : {}),
+    sessionId: String(sessionId),
+    totals: {
+      uncachedInputTokens: input,
+      cachedInputTokens: cacheRead,
+      cacheCreationTokens: cacheWrite,
+      outputTokens: output,
+      reasoningTokens: reasoning,
+    },
+    // OpenCode records 0 for both free models and subscriptions; only gateway *-free models are truly $0.
+    reportedCostUsd:
+      typeof cost === "number" && Number.isFinite(cost) && (cost > 0 || (free && cost === 0)) ? cost : null,
+    speed: "standard",
+    dedupeKey: id ? `opencode:${id}` : null,
+  };
+}
+
+function listOpenCodeDbs() {
+  const found = [];
+  try {
+    const names = fs
+      .readdirSync(config.opencodeData)
+      .filter((name) => OPENCODE_DB_NAME.test(name))
+      .sort((a, b) => (a === "opencode.db" ? -1 : b === "opencode.db" ? 1 : a.localeCompare(b)));
+    for (const name of names) {
+      const file = path.join(config.opencodeData, name);
+      const info = stat(file);
+      if (info?.isFile()) found.push({ file, info });
+    }
+  } catch {
+    // OpenCode data directory does not exist.
+  }
+  if (found.length === 0) {
+    const info = stat(config.opencodeDb);
+    if (info?.isFile()) found.push({ file: config.opencodeDb, info });
+  }
+  return found;
+}
+
 export function readStandaloneOpenCodeUsage(sinceMs, { cachedProviders = new Set(), cacheMtimeMs = null, force = false } = {}) {
-  const file = config.opencodeDb;
-  const info = stat(file);
-  if (!info) {
+  const dbFiles = listOpenCodeDbs();
+  if (dbFiles.length === 0) {
     return {
       records: [],
       source: { id: "opencode-db", label: "OpenCode", status: "missing", message: "OpenCode database not found.", updatedAt: null },
@@ -1159,87 +1246,147 @@ export function readStandaloneOpenCodeUsage(sinceMs, { cachedProviders = new Set
   }
   // If T3 cache already includes OpenCode, only read messages created after the cache save.
   const effectiveSinceMs = cachedProviders.has("opencode") && cacheMtimeMs ? Math.max(sinceMs, cacheMtimeMs + 1) : sinceMs;
-  const wal = stat(`${file}-wal`);
-  const key = `${info.mtimeMs}:${info.size}:${wal?.mtimeMs ?? 0}:${wal?.size ?? 0}`;
+  const key = dbFiles
+    .map(({ file, info }) => {
+      const wal = stat(`${file}-wal`);
+      return `${file}:${info.mtimeMs}:${info.size}:${wal?.mtimeMs ?? 0}:${wal?.size ?? 0}`;
+    })
+    .join("|");
   if (!force && standaloneOpenCodeMemo?.key === key && standaloneOpenCodeMemo.sinceMs <= effectiveSinceMs) {
     const filtered = standaloneOpenCodeMemo.records.filter((r) => r.timestampMs >= effectiveSinceMs);
     return { records: filtered, source: { ...standaloneOpenCodeMemo.source, records: filtered.length } };
   }
 
-  let db;
-  try {
-    db = new DatabaseSync(file, { readOnly: true });
-    db.exec("PRAGMA busy_timeout = 3000;");
-    const hasTable = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_message'").get();
-    if (!hasTable) {
-      return {
-        records: [],
-        source: { id: "opencode-db", label: "OpenCode", status: "missing", message: "OpenCode session_message table not found.", updatedAt: info.mtime.toISOString() },
-      };
-    }
-    const rows = db
-      .prepare("SELECT id, session_id, time_created, data FROM session_message WHERE time_created >= ? ORDER BY time_created ASC")
-      .all(effectiveSinceMs);
-    const records = [];
-    for (const row of rows) {
-      if (typeof row.data !== "string" || !row.data.includes('"tokens"')) continue;
-      let d;
-      try {
-        d = JSON.parse(row.data);
-      } catch {
-        continue;
-      }
-      const tokens = d?.tokens;
-      if (!tokens || typeof tokens !== "object") continue;
-      const modelId = typeof d.model?.id === "string" ? d.model.id : typeof d.modelID === "string" ? d.modelID : "";
-      const providerId = typeof d.model?.providerID === "string" ? d.model.providerID : typeof d.providerID === "string" ? d.providerID : "";
-      if (!modelId) continue;
-      const fullModel = providerId ? `${providerId}/${modelId}` : modelId;
-      const input = tokenCount(tokens.input);
-      const output = tokenCount(tokens.output);
-      const reasoning = tokenCount(tokens.reasoning);
-      const cacheRead = tokenCount(tokens.cache?.read);
-      const cacheWrite = tokenCount(tokens.cache?.write);
-      if (input + output + cacheRead + cacheWrite === 0) continue;
-      const happenedAt = Number(row.time_created);
-      if (!Number.isFinite(happenedAt)) continue;
+  const records = [];
+  const seenKeys = new Set();
+  let newestMtimeMs = 0;
+  let hadTable = false;
+  let errorMessage = null;
 
-      records.push({
-        provider: "opencode",
-        timestampMs: happenedAt,
-        model: fullModel,
-        rateModel: openCodeRateModel(fullModel),
-        sessionId: String(row.session_id ?? ""),
-        totals: {
-          uncachedInputTokens: input,
-          cachedInputTokens: cacheRead,
-          cacheCreationTokens: cacheWrite,
-          outputTokens: output,
-          reasoningTokens: reasoning,
-        },
-        reportedCostUsd: typeof d.cost === "number" && Number.isFinite(d.cost) && d.cost > 0 ? d.cost : null,
-        speed: "standard",
-        dedupeKey: `opencode:${row.id}`,
-      });
+  for (const { file, info } of dbFiles) {
+    newestMtimeMs = Math.max(newestMtimeMs, info.mtimeMs);
+    let db;
+    try {
+      db = new DatabaseSync(file, { readOnly: true });
+      db.exec("PRAGMA busy_timeout = 3000;");
+      const tables = new Set(
+        db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((row) => row.name),
+      );
+      if (!tables.has("message") && !tables.has("session_message")) continue;
+      hadTable = true;
+
+      const columnsOf = (table) =>
+        new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((row) => row.name));
+
+      // Resolve forked OpenCode 2 sessions to their original (session, seq) so copied history counts once.
+      const forks = new Map();
+      if (
+        tables.has("session_v2") &&
+        tables.has("session_message") &&
+        columnsOf("session_message").has("seq") &&
+        columnsOf("session_v2").has("fork_boundary")
+      ) {
+        const resolved = db
+          .prepare(`
+            SELECT fork.id, fork.fork_session_id AS parent, fork.time_created AS created,
+              (SELECT MAX(copied.seq) FROM session_message AS copied
+               WHERE copied.session_id = fork.fork_session_id
+                 AND CASE json_extract(fork.fork_boundary, '$.type')
+                   WHEN 'through' THEN copied.seq <= boundary.seq
+                   WHEN 'before' THEN copied.seq < boundary.seq
+                 END) AS last_copied_seq
+            FROM session_v2 AS fork
+            JOIN session_message AS boundary
+              ON boundary.session_id = fork.fork_session_id
+             AND boundary.id = json_extract(fork.fork_boundary, '$.messageID')
+            WHERE fork.fork_session_id IS NOT NULL AND json_valid(fork.fork_boundary)
+          `)
+          .all();
+        for (const row of resolved) {
+          if (typeof row.last_copied_seq !== "number" || typeof row.created !== "number") continue;
+          forks.set(String(row.id), {
+            parent: String(row.parent),
+            lastCopiedSeq: row.last_copied_seq,
+            created: row.created,
+          });
+        }
+      }
+      const originalOf = (sessionId, seq, created) => {
+        const visited = new Set();
+        let session = sessionId;
+        for (
+          let fork = forks.get(session);
+          fork !== undefined && seq <= fork.lastCopiedSeq && created < fork.created && !visited.has(session);
+          fork = forks.get(session)
+        ) {
+          visited.add(session);
+          session = fork.parent;
+        }
+        return `${session}:${seq}`;
+      };
+      const originals = new Set();
+
+      for (const table of ["message", "session_message"]) {
+        if (!tables.has(table)) continue;
+        const cols = columnsOf(table);
+        const hasTime = cols.has("time_created");
+        const hasSeq = table === "session_message" && forks.size > 0 && cols.has("seq");
+        const where = [];
+        const params = [];
+        if (table === "session_message") where.push("type IN ('assistant', 'compaction')");
+        if (hasTime) {
+          where.push("time_created >= ?");
+          params.push(effectiveSinceMs);
+        }
+        const sql = `SELECT id, session_id, ${hasTime ? "time_created" : "NULL"} AS time_created,
+          ${hasSeq ? "seq" : "NULL"} AS seq, data
+          FROM ${table}
+          ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
+          ORDER BY rowid ASC`;
+        const rows = db.prepare(sql).all(...params);
+        for (const row of rows) {
+          const record = parseOpenCodeMessage(row.data, {
+            id: typeof row.id === "string" ? row.id : "",
+            sessionId: typeof row.session_id === "string" ? row.session_id : "",
+            timestampMs: row.time_created,
+          });
+          if (!record || record.timestampMs < effectiveSinceMs) continue;
+          if (typeof row.seq === "number") {
+            const copyOf = originalOf(record.sessionId, row.seq, record.timestampMs);
+            if (originals.has(copyOf)) continue;
+            originals.add(copyOf);
+          }
+          if (record.dedupeKey) {
+            if (seenKeys.has(record.dedupeKey)) continue;
+            seenKeys.add(record.dedupeKey);
+          }
+          records.push(record);
+        }
+      }
+    } catch (error) {
+      errorMessage = safeError(error);
+    } finally {
+      db?.close();
     }
-    const source = {
-      id: "opencode-db",
-      label: "OpenCode",
-      status: "ok",
-      message: null,
-      updatedAt: info.mtime.toISOString(),
-      records: records.length,
-    };
-    standaloneOpenCodeMemo = { key, sinceMs: effectiveSinceMs, records, source };
-    return { records, source };
-  } catch (error) {
+  }
+
+  const updatedAt = newestMtimeMs > 0 ? new Date(newestMtimeMs).toISOString() : null;
+  if (!hadTable && !errorMessage) {
     return {
       records: [],
-      source: { id: "opencode-db", label: "OpenCode", status: "failed", message: safeError(error), updatedAt: info.mtime.toISOString() },
+      source: { id: "opencode-db", label: "OpenCode", status: "missing", message: "OpenCode message table not found.", updatedAt },
     };
-  } finally {
-    db?.close();
   }
+  const source = {
+    id: "opencode-db",
+    label: "OpenCode",
+    status: errorMessage ? (records.length > 0 ? "partial" : "failed") : "ok",
+    message: errorMessage,
+    updatedAt,
+    records: records.length,
+  };
+  if (!errorMessage) standaloneOpenCodeMemo = { key, sinceMs: effectiveSinceMs, records, source };
+  return { records, source };
 }
 
 export async function collectAllUsage(settings, sinceMs, force = false) {

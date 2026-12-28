@@ -9,7 +9,7 @@ A private, self-hosted dashboard and CLI for AI coding usage, cost, and live pla
 | **T3 Code** | Scan cache + SQLite state | Cached + live | Multi-account support |
 | **Claude Code** | `~/.claude/projects/**/*.jsonl` | OAuth usage API | Works without T3 Code |
 | **Codex CLI** | `~/.codex/sessions/**/*.jsonl` | Session `rate_limits` | Works on macOS, Linux, Windows |
-| **OpenCode** | `opencode.db` (`session_message`) | Via T3 cache | Works without T3 Code |
+| **OpenCode** | `opencode.db` (`session_message` / `message`) | OpenCode live API / Go API | Works without T3 Code |
 | **Antigravity / Gemini** | Via T3 state | Quota API (token / Keychain) | Works standalone or via T3 |
 | **Kimi Code** | `~/.kimi-code/sessions` | Kimi OAuth / API | Works without T3 Code |
 | **Z.ai / GLM** | Via T3 state | Z.ai quota API (`Z_AI_API_KEY`) | Works standalone or via T3 |
