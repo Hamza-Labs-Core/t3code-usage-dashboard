@@ -411,6 +411,7 @@ function emptyUsagePayload(days, limits, latestSyncAt) {
     models: [],
     trend: [],
     accountTrend: [],
+    modelTrend: [],
     limits,
     sources: [
       {
@@ -509,6 +510,7 @@ function mergeUsageSnapshots(snapshots, days, limits, latestSyncAt) {
   const models = new Map();
   const trend = new Map();
   const accountTrend = new Map();
+  const modelTrend = new Map();
   const sources = [];
   let minSince = Infinity;
   let maxUntil = 0;
@@ -573,6 +575,19 @@ function mergeUsageSnapshots(snapshots, days, limits, latestSyncAt) {
       existing.costUsd += Number(pt.costUsd) || 0;
       accountTrend.set(key, existing);
     }
+    for (const pt of p.modelTrend ?? []) {
+      const key = `${pt.bucket}\0${pt.provider}\0${pt.model}`;
+      const existing = modelTrend.get(key) ?? {
+        bucket: pt.bucket,
+        provider: pt.provider,
+        model: pt.model,
+        tokens: 0,
+        costUsd: 0,
+      };
+      existing.tokens += Number(pt.tokens) || 0;
+      existing.costUsd += Number(pt.costUsd) || 0;
+      modelTrend.set(key, existing);
+    }
   }
 
   const finalizedProviders = [...providers.values()]
@@ -590,6 +605,7 @@ function mergeUsageSnapshots(snapshots, days, limits, latestSyncAt) {
     models: [...models.values()].sort((a, b) => b.totalTokens - a.totalTokens),
     trend: [...trend.values()].sort((a, b) => a.bucket.localeCompare(b.bucket)),
     accountTrend: [...accountTrend.values()].sort((a, b) => a.bucket.localeCompare(b.bucket)),
+    modelTrend: [...modelTrend.values()].sort((a, b) => a.bucket.localeCompare(b.bucket)),
     limits,
     sources,
     meta: {

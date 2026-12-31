@@ -18,6 +18,7 @@ Object.assign(process.env, {
 });
 const { collectAllUsage, findT3ScanCache, readStandaloneOpenCodeUsage, readT3AntigravityUsage } = await import("../src/collectors.js");
 const { parseOpenCodeConsoleLimits, parseOpenCodeGoLimits } = await import("../src/limits.js");
+const { aggregateRecords } = await import("../src/usage.js");
 after(() => fs.rmSync(home, { recursive: true, force: true }));
 
 const userdata = path.join(home, ".t3", "userdata");
@@ -230,4 +231,63 @@ test("OpenCode live limit parsers map Console and Go API payloads accurately", (
   }, checkedAt);
   assert.equal(goLimits.source, "OpenCode Go API");
   assert.deepEqual(goLimits.windows.map((w) => [w.id, w.usedPercent]), [["go_rolling", 60], ["go_weekly", 30], ["go_monthly", 15]]);
+});
+
+test("aggregateRecords produces per-model trend buckets matching totals", () => {
+  const t = now - 3600_000;
+  const agg = aggregateRecords(
+    [
+      {
+        provider: "claude",
+        accountId: "claudeAgent",
+        accountLabel: "Main",
+        timestampMs: t,
+        model: "claude-opus-5-6",
+        sessionId: "s1",
+        totals: { uncachedInputTokens: 1000, cachedInputTokens: 0, cacheCreationTokens: 0, outputTokens: 500, reasoningTokens: 0 },
+        reportedCostUsd: 0.25,
+        speed: "standard",
+        dedupeKey: "k1",
+      },
+      {
+        provider: "claude",
+        accountId: "second",
+        accountLabel: "Second",
+        timestampMs: t,
+        model: "claude-opus-5-6",
+        sessionId: "s2",
+        totals: { uncachedInputTokens: 2000, cachedInputTokens: 0, cacheCreationTokens: 0, outputTokens: 500, reasoningTokens: 0 },
+        reportedCostUsd: 0.5,
+        speed: "standard",
+        dedupeKey: "k2",
+      },
+      {
+        provider: "opencode",
+        timestampMs: t,
+        model: "glm-5.4",
+        sessionId: "s3",
+        totals: { uncachedInputTokens: 500, cachedInputTokens: 0, cacheCreationTokens: 0, outputTokens: 500, reasoningTokens: 0 },
+        reportedCostUsd: 0.1,
+        speed: "standard",
+        dedupeKey: "k3",
+      },
+    ],
+    {
+      sinceMs: since,
+      untilMs: now,
+      timeZone: "UTC",
+      rates: new Map(),
+      overrides: new Map(),
+      aliases: new Map(),
+      modelFilter: null,
+      multiAccountProviders: new Set(["claude"]),
+    },
+  );
+  assert.equal(agg.modelTrend.length, 2);
+  const opus = agg.modelTrend.find((pt) => pt.model === "claude-opus-5-6");
+  assert.equal(opus.tokens, 4000);
+  assert.equal(opus.costUsd, 0.75);
+  const glm = agg.modelTrend.find((pt) => pt.model === "glm-5.4");
+  assert.equal(glm.tokens, 1000);
+  assert.equal(glm.costUsd, 0.1);
 });

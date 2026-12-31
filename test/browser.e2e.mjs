@@ -132,8 +132,31 @@ async function startWorkerServer() {
         unpricedRecords: 0,
         unpricedTokens: 0,
         costSource: "modelPriced",
-        multiAccount: false,
-        accounts: [],
+        multiAccount: true,
+        accounts: [
+          {
+            id: "claudeAgent",
+            label: "Claude Main",
+            provider: "claude",
+            totals: { uncachedInputTokens: 60000, cachedInputTokens: 300000, cacheCreationTokens: 15000, outputTokens: 25000, reasoningTokens: 0 },
+            totalTokens: 400000,
+            costUsd: 5.5,
+            sessions: 4,
+            records: 18,
+            costSource: "modelPriced",
+          },
+          {
+            id: "claude_work",
+            label: "Claude Work",
+            provider: "claude",
+            totals: { uncachedInputTokens: 40000, cachedInputTokens: 200000, cacheCreationTokens: 10000, outputTokens: 15000, reasoningTokens: 0 },
+            totalTokens: 265000,
+            costUsd: 3.7,
+            sessions: 2,
+            records: 10,
+            costSource: "modelPriced",
+          },
+        ],
       },
       {
         provider: "opencode",
@@ -147,8 +170,31 @@ async function startWorkerServer() {
         unpricedRecords: 0,
         unpricedTokens: 0,
         costSource: "modelPriced",
-        multiAccount: false,
-        accounts: [],
+        multiAccount: true,
+        accounts: [
+          {
+            id: "claudeAgent",
+            label: "Claude Main",
+            provider: "claude",
+            totals: { uncachedInputTokens: 60000, cachedInputTokens: 300000, cacheCreationTokens: 15000, outputTokens: 25000, reasoningTokens: 0 },
+            totalTokens: 400000,
+            costUsd: 5.5,
+            sessions: 4,
+            records: 18,
+            costSource: "modelPriced",
+          },
+          {
+            id: "claude_work",
+            label: "Claude Work",
+            provider: "claude",
+            totals: { uncachedInputTokens: 40000, cachedInputTokens: 200000, cacheCreationTokens: 10000, outputTokens: 15000, reasoningTokens: 0 },
+            totalTokens: 265000,
+            costUsd: 3.7,
+            sessions: 2,
+            records: 10,
+            costSource: "modelPriced",
+          },
+        ],
       },
     ],
     models: [
@@ -177,7 +223,14 @@ async function startWorkerServer() {
       { bucket: today, provider: "claude", tokens: 665000, costUsd: 9.2 },
       { bucket: today, provider: "opencode", tokens: 370000, costUsd: 3.25 },
     ],
-    accountTrend: [],
+    accountTrend: [
+      { bucket: today, provider: "claude", accountId: "claudeAgent", tokens: 400000, costUsd: 5.5 },
+      { bucket: today, provider: "claude", accountId: "claude_work", tokens: 265000, costUsd: 3.7 },
+    ],
+    modelTrend: [
+      { bucket: today, provider: "claude", model: "claude-sonnet-4-6", tokens: 665000, costUsd: 9.2 },
+      { bucket: today, provider: "opencode", model: "glm-5.4", tokens: 370000, costUsd: 3.25 },
+    ],
     sources: [{ id: "opencode-db", label: "OpenCode", status: "ok", records: 14 }],
     meta: { readAt: nowIso, sinceMs, untilMs, timeZone: "UTC", pricingFetchedAt: nowIso, liveLimits: true, recordsScanned: 42 },
   };
@@ -356,6 +409,24 @@ for (const [browserName, launcher] of browserEntries) {
       await page.waitForSelector("#usageView:not([hidden]) .headline-value");
       assert.match(await page.textContent("#usageView .headline-value"), /12\.45/);
       assert.ok((await page.locator("#chart svg").count()) === 1, "usage chart SVG rendered");
+      assert.match(await page.textContent("#usageView .overview-left"), /Claude Work/);
+
+      // 3b. Switch to Models view: shows per-model cost/tokens and hides individual account info.
+      await page.click('[data-group-by="model"]');
+      await page.waitForSelector('[data-group-by="model"][aria-pressed="true"]');
+      const modelOverview = await page.textContent("#usageView .overview-left");
+      assert.match(modelOverview, /claude-sonnet-4-6/);
+      assert.match(modelOverview, /glm-5\.4/);
+      assert.doesNotMatch(modelOverview, /Claude Main|Claude Work/);
+      assert.ok((await page.locator("#chart svg").count()) === 1, "model chart SVG rendered");
+      await page.click('[data-breakdown="time"]');
+      const modelTimeHeader = await page.textContent("#usageView thead");
+      assert.match(modelTimeHeader, /claude-sonnet-4-6/);
+      assert.doesNotMatch(modelTimeHeader, /Claude Main|Claude Work/);
+      // Switch back to Providers view and confirm accounts reappear.
+      await page.click('[data-group-by="provider"]');
+      await page.waitForSelector('[data-group-by="provider"][aria-pressed="true"]');
+      assert.match(await page.textContent("#usageView .overview-left"), /Claude Work/);
 
       // 4. Reload preserves session cookie (no login screen flash/redirect).
       await page.reload({ waitUntil: "networkidle" });
