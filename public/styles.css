@@ -168,6 +168,14 @@ button { font: inherit; color: inherit; }
 }
 .auth-field input:focus-visible, .auth-field select:focus-visible { outline: 2px solid #3b6cf6; outline-offset: 1px; }
 .auth-error { margin: 0; font-size: 12px; color: #e5484d; }
+.connect-meta {
+  margin: 0; display: flex; flex-direction: column; gap: 8px;
+  padding: 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--background);
+  font-size: 12px;
+}
+.connect-meta > div { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
+.connect-meta dt { color: var(--muted-foreground); flex-shrink: 0; }
+.connect-meta dd { margin: 0; color: var(--foreground); text-align: right; word-break: break-word; }
 
 .access-card {
   padding: 20px; border-radius: 12px; border: 1px solid var(--border); background: var(--surface);

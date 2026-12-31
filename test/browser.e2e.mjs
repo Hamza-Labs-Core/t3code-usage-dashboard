@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { chromium, firefox, webkit } from "playwright";
 
 import worker, { hashPassphrase } from "../cloudflare/src/worker.js";
+import { applyConnectedTokens, buildConnectUrl, startCallbackServer } from "../src/connect.js";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const publicDir = path.join(repoRoot, "public");
@@ -463,7 +464,60 @@ for (const [browserName, launcher] of browserEntries) {
       await page.click("[data-logout]");
       await page.waitForSelector("#auth-login-form");
 
-      // 9. Mobile viewport check (no horizontal overflow on login screen).
+      // 9. One-click browser device pairing (`gauge connect`) flow while signed out -> login -> approve -> callback -> redirect.
+      const pairState = "browser_pair_state_nonce_123456";
+      const cb = await startCallbackServer({ dashboardUrl: server.url, expectedState: pairState, timeoutMs: 15000 });
+      try {
+        const connectUrl = buildConnectUrl(server.url, {
+          port: cb.port,
+          state: pairState,
+          machine: "Windows PC",
+          platform: "win32-x64",
+        });
+        await page.goto(connectUrl, { waitUntil: "networkidle" });
+        await page.waitForSelector("#auth-login-form");
+        assert.match(await page.textContent("#authView"), /Windows PC/);
+
+        await page.fill("#auth-passphrase", PASSPHRASE);
+        await page.click("[data-auth-submit]");
+        await page.waitForSelector("#connectView:not([hidden]) [data-connect-approve]");
+        assert.match(await page.textContent("#connectView"), /Connect Windows PC/);
+
+        const tokensPromise = cb.waitForTokens();
+        await page.click("[data-connect-approve]");
+        const { syncToken, agentToken } = await tokensPromise;
+        assert.match(syncToken, /^ud_sync_/);
+        assert.match(agentToken, /^ud_lim_/);
+
+        // Browser should land back on the dashboard with the connected notice and no tokens in the URL.
+        await page.waitForSelector("[data-dismiss-connected]");
+        assert.ok(!page.url().includes("ud_sync_"), "sync token must not stay in URL");
+        assert.ok(!page.url().includes("ud_lim_"), "agent token must not stay in URL");
+
+        // Verify the received tokens actually configure both CLIs cleanly.
+        const tmpCfg = fs.mkdtempSync(path.join(path.dirname(fileURLToPath(import.meta.url)), ".connect-cfg-"));
+        try {
+          const applied = await applyConnectedTokens({
+            url: server.url,
+            syncToken,
+            agentToken,
+            machineLabel: "Windows PC",
+            allowInsecureLocal: true,
+            configDir: tmpCfg,
+            skipSkill: true,
+            skipPush: true,
+            skipService: true,
+            log: () => {},
+          });
+          assert.equal(applied.machineLabel, "Windows PC");
+        } finally {
+          fs.rmSync(tmpCfg, { recursive: true, force: true });
+        }
+      } finally {
+        await cb.close();
+      }
+
+      // 10. Mobile viewport check (no horizontal overflow on dashboard).
       await page.setViewportSize({ width: 390, height: 844 });
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
       assert.equal(overflow, false, "no horizontal overflow at 390px mobile width");

@@ -122,6 +122,24 @@ function writeHiddenModels(activeSeries = null) {
 
 const timeShort = new Intl.DateTimeFormat(undefined, { timeStyle: "medium" });
 
+function parseConnectHash(hash = location.hash) {
+  if (typeof hash !== "string" || !hash.startsWith("#connect?")) return null;
+  const params = new URLSearchParams(hash.slice("#connect?".length));
+  const port = Number(params.get("port"));
+  const reqState = params.get("state") ?? "";
+  if (!Number.isInteger(port) || port < 1024 || port > 65535) return null;
+  if (!/^[A-Za-z0-9_-]{16,128}$/.test(reqState)) return null;
+  const machine = (params.get("machine") ?? "New machine").trim().slice(0, 64) || "New machine";
+  const platform = (params.get("platform") ?? "").trim().slice(0, 40);
+  return { port, state: reqState, machine, platform };
+}
+
+const initialConnectReq = parseConnectHash();
+const initialConnectedBanner = location.hash === "#connected";
+if (initialConnectedBanner) {
+  history.replaceState(null, "", `${location.pathname}${location.search}`);
+}
+
 const state = {
   mode: "local",
   configured: true,
@@ -132,6 +150,10 @@ const state = {
   skill: null,
   skillBusy: false,
   skillError: null,
+  connectReq: initialConnectReq,
+  connectBusy: false,
+  connectError: null,
+  connectedNotice: initialConnectedBanner,
   tokens: [],
   machines: [],
   newToken: null,
@@ -645,7 +667,8 @@ function syncControls() {
   $("accessBtn").setAttribute("aria-pressed", String(state.accessOpen));
   $("skillBtn").hidden = !authed;
   $("skillBtn").setAttribute("aria-pressed", String(state.skillOpen));
-  $("skillView").hidden = !authed || !state.skillOpen;
+  $("skillView").hidden = !authed || !state.skillOpen || Boolean(state.connectReq);
+  $("connectView").hidden = !authed || !state.connectReq;
 
   if (!authed) {
     $("periodGroup").hidden = true;
@@ -655,6 +678,12 @@ function syncControls() {
     $("errorView").hidden = true;
     $("usageView").hidden = true;
     $("limitsView").hidden = true;
+    return;
+  }
+  if (state.connectReq) {
+    for (const id of ["periodGroup", "windowLabel", "accessView", "skillView", "errorView", "usageView", "limitsView"]) $(id).hidden = true;
+    $("crumbTitle").textContent = "Connect device";
+    syncAutoRefreshStatus();
     return;
   }
   if (state.skillOpen) {
@@ -733,7 +762,7 @@ function renderAuthView() {
     } else {
       host.innerHTML = `<section class="auth-card">
         <h1>Sign in to Usage Dashboard</h1>
-        <p>Private self-hosted dashboard. Only the owner can view usage and manage sync or agent tokens.</p>
+        <p data-auth-subtitle></p>
         <form id="auth-login-form" class="auth-form" method="post" action="/api/auth/login" data-auth-login-form>
           <input type="text" id="auth-username" name="username" value="owner" autocomplete="username" tabindex="-1" aria-hidden="true" class="sr-only">
           <label class="auth-field" for="auth-passphrase">
@@ -745,6 +774,12 @@ function renderAuthView() {
         </form>
       </section>`;
     }
+  }
+  const subtitleEl = host.querySelector("[data-auth-subtitle]");
+  if (subtitleEl) {
+    subtitleEl.textContent = state.connectReq
+      ? `Sign in to approve connecting ${state.connectReq.machine} to this dashboard.`
+      : "Private self-hosted dashboard. Only the owner can view usage and manage sync or agent tokens.";
   }
   const errEl = host.querySelector("[data-auth-error]");
   if (errEl) {
@@ -761,6 +796,34 @@ function renderAuthView() {
   for (const input of host.querySelectorAll('input[type="password"]')) {
     input.readOnly = state.authBusy;
   }
+}
+
+function renderConnectView() {
+  const host = $("connectView");
+  if (!host) return;
+  if (state.mode !== "cloudflare" || !state.authenticated || !state.connectReq) {
+    host.innerHTML = "";
+    return;
+  }
+  const req = state.connectReq;
+  const errHtml = state.connectError ? `<p class="auth-error" role="alert">${escapeHtml(state.connectError)}</p>` : "";
+  const disabled = state.connectBusy ? " disabled" : "";
+  host.innerHTML = `<section class="auth-card">
+    <h1>Connect ${escapeHtml(req.machine)}</h1>
+    <p>Approve this device to sync its AI usage &amp; limits to your dashboard and install the read-only agent skill.</p>
+    <dl class="connect-meta">
+      <div><dt>Machine</dt><dd>${escapeHtml(req.machine)}</dd></div>
+      ${req.platform ? `<div><dt>Platform</dt><dd>${escapeHtml(req.platform)}</dd></div>` : ""}
+      <div><dt>Tokens</dt><dd><code>sync</code> (push only) + <code>limits:read</code> (agent skill)</dd></div>
+      <div><dt>Callback</dt><dd><code>http://127.0.0.1:${req.port}/callback</code></dd></div>
+    </dl>
+    <p class="account-empty">You can revoke these tokens anytime from the Access panel.</p>
+    ${errHtml}
+    <div class="error-page-actions">
+      <button type="button" class="btn-small primary" data-connect-approve${disabled}>${state.connectBusy ? "Creating tokens…" : "Approve & connect"}</button>
+      <button type="button" class="btn-small" data-connect-cancel${disabled}>Cancel</button>
+    </div>
+  </section>`;
 }
 
 async function loadAccessPanel() {
@@ -829,14 +892,29 @@ function renderAccessView() {
     <td><button type="button" class="btn-small danger" data-delete-machine="${escapeHtml(m.id)}">Remove</button></td>
   </tr>`).join("");
 
+  const connectCmd = `gauge connect "${origin}"`;
+  const unixInstallConnect = `curl -fsSL https://gauge.hamzalabs.dev/install.sh | AGENT_GAUGE_CONNECT_URL="${origin}" bash`;
+  const winInstallConnect = `$env:AGENT_GAUGE_CONNECT_URL="${origin}"; irm https://gauge.hamzalabs.dev/install.ps1 | iex`;
+
   host.innerHTML = `
     <section class="access-card">
       <div class="section-head">
-        <h2>Scoped API tokens</h2>
+        <h2>Connect another computer</h2>
         <div class="error-banner-actions">
           <button type="button" class="btn-small" data-close-access>Back to dashboard</button>
           <button type="button" class="btn-small danger" data-logout>Sign out</button>
         </div>
+      </div>
+      <p class="muted" style="margin:0;font-size:12px">Run one command on your other Mac, Linux, or Windows PC — it opens this page to approve in one click, creates tokens automatically, installs the agent skill, and starts background sync.</p>
+      <ul class="skill-list">
+        <li><span><code>${escapeHtml(unixInstallConnect)}</code><small>macOS / Linux — install &amp; connect in one step</small></span><button type="button" class="link-btn" data-copy="${escapeHtml(unixInstallConnect)}">Copy</button></li>
+        <li><span><code>${escapeHtml(winInstallConnect)}</code><small>Windows (PowerShell) — install &amp; connect in one step</small></span><button type="button" class="link-btn" data-copy="${escapeHtml(winInstallConnect)}">Copy</button></li>
+        <li><span><code>${escapeHtml(connectCmd)}</code><small>Already installed — pair this machine</small></span><button type="button" class="link-btn" data-copy="${escapeHtml(connectCmd)}">Copy</button></li>
+      </ul>
+    </section>
+    <section class="access-card">
+      <div class="section-head">
+        <h2>Scoped API tokens</h2>
       </div>
       <p class="muted" style="margin:0;font-size:12px">Create least-privilege tokens: <code>sync</code> can only push snapshots from your machine; <code>limits:read</code> lets AI agents check limits without seeing usage history or modifying data.</p>
       <form class="access-form" data-create-token-form>
@@ -1054,6 +1132,12 @@ function renderErrorView() {
 
 function renderNotices() {
   const parts = [];
+  if (state.connectedNotice) {
+    parts.push(`<div class="token-reveal" role="status" style="margin-bottom:20px;flex-direction:row;align-items:center;justify-content:space-between">
+      <span><strong>Device connected!</strong> Syncing its first snapshot now — it will appear shortly.</span>
+      <button type="button" class="btn-small" data-dismiss-connected>Dismiss</button>
+    </div>`);
+  }
   const view = activeView();
   const err = state.error && !state.error.dismissed && (state.error.view === view || state.error.view === "global")
     ? state.error
@@ -2444,6 +2528,11 @@ function handleErrorAction(event) {
     }
     return;
   }
+  if (event.target.closest("[data-dismiss-connected]")) {
+    state.connectedNotice = false;
+    renderNotices();
+    return;
+  }
   if (event.target.closest("[data-enable-auto-refresh]")) {
     setAutoRefresh(true);
     return;
@@ -2484,9 +2573,64 @@ $("accessBtn").addEventListener("click", () => {
   else render();
 });
 $("skillBtn").addEventListener("click", () => openSkillPage(!state.skillOpen));
-window.addEventListener("popstate", () => {
+function handleHashChange() {
+  state.connectReq = parseConnectHash();
+  if (location.hash === "#connected") {
+    state.connectedNotice = true;
+    history.replaceState(null, "", `${location.pathname}${location.search}`);
+  }
+  renderAuthView();
+  renderConnectView();
+  renderNotices();
   const open = location.hash === "#skill";
   if (open !== state.skillOpen) openSkillPage(open);
+  else syncControls();
+}
+window.addEventListener("popstate", handleHashChange);
+window.addEventListener("hashchange", handleHashChange);
+$("connectView").addEventListener("click", async (event) => {
+  if (!(event.target instanceof Element) || !state.connectReq || state.connectBusy) return;
+  if (event.target.closest("[data-connect-cancel]")) {
+    const req = state.connectReq;
+    const params = new URLSearchParams({ state: req.state, cancelled: "1" });
+    state.connectReq = null;
+    history.replaceState(null, "", `${location.pathname}${location.search}`);
+    syncControls();
+    renderConnectView();
+    window.location.assign(`http://127.0.0.1:${req.port}/callback?${params.toString()}`);
+    return;
+  }
+  if (!event.target.closest("[data-connect-approve]")) return;
+  const req = state.connectReq;
+  state.connectBusy = true;
+  state.connectError = null;
+  renderConnectView();
+  try {
+    const [syncRes, agentRes] = await Promise.all([
+      fetchJsonWithTimeout("/api/tokens", null, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: `${req.machine} sync`.slice(0, 64), scope: "sync" }),
+        timeoutMs: LIMITS_TIMEOUT_MS,
+      }),
+      fetchJsonWithTimeout("/api/tokens", null, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: `${req.machine} agent`.slice(0, 64), scope: "limits:read" }),
+        timeoutMs: LIMITS_TIMEOUT_MS,
+      }),
+    ]);
+    const params = new URLSearchParams({
+      state: req.state,
+      sync: syncRes.token,
+      agent: agentRes.token,
+    });
+    window.location.assign(`http://127.0.0.1:${req.port}/callback?${params.toString()}`);
+  } catch (error) {
+    state.connectBusy = false;
+    state.connectError = error?.message || "Could not create device tokens.";
+    renderConnectView();
+  }
 });
 $("skillView").addEventListener("click", async (event) => {
   if (!(event.target instanceof Element)) return;
@@ -2544,6 +2688,8 @@ $("authView").addEventListener("submit", async (event) => {
       state.authError = null;
       syncControls();
       renderAuthView();
+      renderConnectView();
+      if (state.connectReq) return;
       if (state.skillOpen) loadSkillPage();
       if (state.metric === "limits") refreshLimits({ force: false, showLoading: true });
       else load();
@@ -2576,6 +2722,15 @@ $("accessView").addEventListener("click", async (event) => {
       await navigator.clipboard.writeText(state.newToken.token);
       const btn = event.target.closest("[data-copy-token]");
       btn.textContent = "Copied";
+    } catch { /* clipboard unavailable */ }
+    return;
+  }
+  const copyBtn = event.target.closest("[data-copy]");
+  if (copyBtn) {
+    try {
+      await navigator.clipboard.writeText(copyBtn.dataset.copy);
+      copyBtn.textContent = "Copied";
+      setTimeout(() => { copyBtn.textContent = "Copy"; }, 1500);
     } catch { /* clipboard unavailable */ }
     return;
   }
@@ -2726,7 +2881,10 @@ async function boot() {
   }
   syncControls();
   renderAuthView();
+  renderConnectView();
+  renderNotices();
   if (state.mode === "cloudflare" && !state.authenticated) return;
+  if (state.connectReq) return;
   if (state.skillOpen) loadSkillPage();
   if (state.metric === "limits") {
     refreshLimits({ force: false, showLoading: true });

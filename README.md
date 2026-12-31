@@ -33,12 +33,13 @@ irm https://raw.githubusercontent.com/Hamza-Labs-Core/t3code-usage-dashboard/mai
 ## Quick commands
 
 ```bash
-gauge start          # Run local dashboard at http://127.0.0.1:4789
-gauge host           # 1-command self-host on Cloudflare + sync service + agent skill
-gauge best           # List available providers ordered by soonest limit reset
-gauge limits         # Show all providers and remaining quota windows
-gauge skill install  # Install the usage-limits skill for every agent account
-gauge skill status   # Show which agent accounts have it
+gauge start                          # Run local dashboard at http://127.0.0.1:4789
+gauge host                           # 1-command self-host on Cloudflare + sync service + agent skill
+gauge connect https://<your-worker>  # Pair another machine in one click via browser approval
+gauge best                           # List available providers ordered by soonest limit reset
+gauge limits                         # Show all providers and remaining quota windows
+gauge skill install                  # Install the usage-limits skill for every agent account
+gauge skill status                   # Show which agent accounts have it
 ```
 
 ### What `gauge host` does automatically
@@ -56,7 +57,8 @@ gauge skill status   # Show which agent accounts have it
 gauge self-update                                      # Update a no-clone install in place
 gauge deploy                                           # Apply new migrations & redeploy Worker
 gauge destroy                                          # Remove your Cloudflare Worker & D1 database
-gauge sync configure --url https://<your-worker>       # Connect a second machine
+gauge connect https://<your-worker>                    # Connect a second machine in one click via browser
+gauge sync configure --url https://<your-worker>       # Manual sync token setup
 gauge sync install-service                             # Start background sync on login (macOS/Linux/Windows)
 gauge sync status                                      # Verify sync connection
 gauge site deploy                                      # Deploy the public landing + installer Worker (site/)

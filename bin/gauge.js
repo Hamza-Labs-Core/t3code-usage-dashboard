@@ -132,6 +132,7 @@ function printHelp() {
 Usage:
   gauge start [--port 4789]               Run local dashboard (http://127.0.0.1:4789)
   gauge host [--account <id> --domain ..] One-command self-host on Cloudflare Workers + D1
+  gauge connect <https://your-dashboard>  Pair this machine in one click via browser approval
   gauge deploy                            Apply D1 migrations and redeploy your Worker
   gauge destroy                           Delete your Cloudflare Worker and D1 database
   gauge limits [--provider <p>] [--json]  Check live remaining quota across all harnesses
@@ -152,6 +153,8 @@ if (command === "start" || command === "serve" || command === "local") {
   runNode("src/server.js", rest);
 } else if (command === "host" || command === "init") {
   runNode("src/cf-setup.js", ["init", ...rest]);
+} else if (command === "connect" || command === "pair" || command === "login") {
+  runNode("src/connect.js", rest);
 } else if (command === "deploy" || command === "upgrade") {
   runNode("src/cf-setup.js", ["deploy", ...rest]);
 } else if (command === "destroy") {
