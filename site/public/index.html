@@ -288,340 +288,510 @@
     .dashboard-window {
       position: relative;
       width: 100%;
-      min-height: 508px;
-      background-color: var(--bg-window);
+      background-color: #060608;
       border-radius: 12px;
+      border: 1px solid rgba(255, 255, 255, 0.08);
       border-top: 1px solid var(--border-window-top);
       display: flex;
+      flex-direction: column;
       overflow: hidden;
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.45);
     }
 
-    .dashboard-fade {
-      position: absolute;
-      left: 0;
-      right: 0;
-      bottom: 0;
-      height: 170px;
-      background: linear-gradient(to bottom, rgba(17, 17, 19, 0) 0%, rgba(17, 17, 19, 0.85) 68%, #111113 100%);
-      pointer-events: none;
-      z-index: 2;
-    }
-
-    .dash-sidebar {
-      width: 210px;
-      flex-shrink: 0;
-      background-color: var(--bg-sidebar);
-      padding: 18px 16px;
-      display: flex;
-      flex-direction: column;
-      justify-content: space-between;
-      border-right: 1px solid #1a1a1d;
-    }
-
-    .dash-brand {
+    .ag-topbar {
       display: flex;
       align-items: center;
-      gap: 6px;
-      font-size: 15px;
-      line-height: 20px;
-      font-weight: 600;
-      letter-spacing: -0.4px;
-      color: var(--ink-primary);
+      gap: 10px;
+      min-height: 46px;
+      padding: 0 14px 0 18px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      background: #0a0a0c;
+      flex-wrap: wrap;
     }
 
-    .dash-section-label {
-      margin-top: 22px;
-      font-size: 11px;
-      line-height: 14px;
-      font-weight: 400;
-      color: var(--ink-secondary);
-    }
-
-    .dash-nav {
-      margin-top: 14px;
-      display: flex;
-      flex-direction: column;
-      gap: 12px;
-      list-style: none;
-    }
-
-    .dash-nav-item {
-      display: flex;
-      align-items: center;
-      gap: 9px;
-      font-size: 12px;
-      line-height: 16px;
-      color: var(--ink-dash);
-    }
-
-    .dash-nav-item.active {
-      color: var(--ink-nav-active);
-      font-weight: 500;
-    }
-
-    .dash-nav-item svg {
-      width: 14px;
-      height: 14px;
-      flex-shrink: 0;
-    }
-
-    .dash-sidebar-footer {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      font-size: 10px;
-      line-height: 14px;
-      color: var(--ink-secondary);
-      padding-top: 16px;
-    }
-
-    .status-dot {
-      width: 6px;
-      height: 6px;
-      border-radius: 50%;
-      display: inline-block;
-      flex-shrink: 0;
-    }
-
-    .dot-green { background-color: var(--status-green); }
-    .dot-yellow { background-color: var(--status-yellow); }
-    .dot-teal { background-color: var(--status-teal); }
-
-    .dash-main {
-      flex: 1;
-      min-width: 0;
-      padding: 22px 26px;
-    }
-
-    .dash-topbar {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      font-size: 11px;
-      line-height: 15px;
-      color: var(--ink-dash);
-      gap: 12px;
-    }
-
-    .dash-topbar-meta {
-      font-family: var(--font-mono);
-      font-size: 11px;
-      color: var(--ink-dash);
-    }
-
-    .dash-overview {
-      margin-top: 14px;
-      background-color: var(--bg-overview);
-      border: 1px solid var(--border-quota);
-      border-radius: 8px;
-      padding: 14px 16px;
-    }
-
-    .dash-overview-head {
-      font-size: 12px;
-      line-height: 16px;
-      font-weight: 500;
-      color: var(--ink-primary);
-    }
-
-    .dash-overview-head span {
-      font-weight: 400;
-      color: var(--ink-secondary);
-    }
-
-    .gauge-grid {
-      margin-top: 14px;
-      display: grid;
-      grid-template-columns: repeat(7, 1fr);
-      gap: 12px;
-    }
-
-    .agent-tile {
-      background-color: var(--bg-tile);
-      border-radius: 6px;
-      padding: 10px 8px;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      text-align: center;
-    }
-
-    .gauge-svg {
-      width: 61px;
-      height: 61px;
-      display: block;
-    }
-
-    .gauge-track {
-      fill: none;
-      stroke: #2a2a2e;
-      stroke-width: 3;
-      stroke-linecap: round;
-    }
-
-    .gauge-arc {
-      fill: none;
-      stroke-width: 3;
-      stroke-linecap: round;
-    }
-
-    .gauge-val {
-      margin-top: 8px;
-      font-family: var(--font-mono);
-      font-size: 20px;
-      line-height: 24px;
-      font-weight: 400;
-      color: var(--ink-primary);
-    }
-
-    .gauge-val.overage {
-      color: var(--accent);
-    }
-
-    .gauge-val.empty {
-      color: var(--ink-secondary);
-    }
-
-    .gauge-tool {
-      margin-top: 4px;
-      font-size: 10px;
-      line-height: 14px;
-      color: var(--ink-body);
-      white-space: nowrap;
-    }
-
-    .gauge-plan {
-      font-size: 9px;
-      line-height: 13px;
-      color: var(--ink-secondary);
-    }
-
-    .dash-lower {
-      margin-top: 16px;
-      display: grid;
-      grid-template-columns: 2fr 1fr;
-      gap: 16px;
-    }
-
-    .cost-card {
-      background-color: var(--bg-quota);
-      border: 1px solid var(--border-quota);
-      border-radius: 8px;
-      padding: 14px;
-      display: flex;
-      flex-direction: column;
-      justify-content: space-between;
-    }
-
-    .dash-card-label {
-      font-size: 11px;
-      line-height: 15px;
-      color: var(--ink-body);
-    }
-
-    .cost-bar-track {
-      margin-top: 10px;
-      height: 26px;
-      background-color: var(--bg-bar);
-      border-radius: 4px;
-      overflow: hidden;
-    }
-
-    .cost-bar-fill {
-      height: 100%;
-      width: 62%;
-      background-color: var(--status-green);
-      border-radius: 4px;
-      transform-origin: left center;
-    }
-
-    .cost-figures {
-      margin-top: 12px;
-      display: flex;
-      align-items: baseline;
-      gap: 6px;
-    }
-
-    .cost-amount {
-      font-family: var(--font-mono);
-      font-size: 13px;
-      line-height: 18px;
-      color: var(--ink-primary);
-    }
-
-    .cost-est {
-      font-size: 11px;
-      line-height: 15px;
-      color: var(--ink-secondary);
-    }
-
-    .dash-right-stack {
-      display: flex;
-      flex-direction: column;
-      gap: 16px;
-    }
-
-    .harnesses-card {
-      background-color: var(--bg-harnesses);
-      border: 1px solid var(--border-quota);
-      border-radius: 8px;
-      padding: 12px 14px;
-    }
-
-    .harness-list {
-      margin-top: 10px;
-      display: flex;
-      flex-direction: column;
-      gap: 4px;
-      list-style: none;
-    }
-
-    .harness-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      padding: 5px 8px;
-      border-radius: 4px;
-      font-size: 11px;
-      line-height: 15px;
-      color: var(--ink-dash);
-    }
-
-    .harness-row.is-active {
-      background-color: var(--bg-harness-active);
-      color: var(--ink-primary);
-    }
-
-    .harness-left {
+    .ag-crumbs {
       display: flex;
       align-items: center;
       gap: 8px;
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--ink-primary);
     }
 
-    .harness-status {
+    .ag-demo-badge {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      line-height: 1;
+      padding: 3px 7px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      color: var(--ink-secondary);
+      background: rgba(255, 255, 255, 0.03);
+    }
+
+    .ag-window-label {
+      font-size: 11px;
+      color: var(--ink-secondary);
+    }
+
+    .ag-topbar-actions {
+      margin-left: auto;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .ag-seg {
+      display: inline-flex;
+      gap: 2px;
+      padding: 2px;
+      border-radius: 8px;
+      background: rgba(255, 255, 255, 0.06);
+    }
+
+    .ag-seg button,
+    .ag-seg span {
+      height: 24px;
+      padding: 0 10px;
+      border: 0;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--ink-secondary);
+      font-family: var(--font-sans);
+      font-size: 12px;
+      line-height: 24px;
+      display: inline-flex;
+      align-items: center;
+      white-space: nowrap;
+    }
+
+    .ag-seg button {
+      cursor: pointer;
+      transition: background-color 140ms ease, color 140ms ease;
+    }
+
+    .ag-seg button:hover {
+      color: var(--ink-primary);
+      background: rgba(255, 255, 255, 0.05);
+    }
+
+    .ag-seg button[aria-pressed="true"],
+    .ag-seg span.is-active {
+      color: var(--ink-primary);
+      background: rgba(255, 255, 255, 0.12);
+      font-weight: 500;
+    }
+
+    .ag-pill-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 26px;
+      padding: 0 9px;
+      border: 1px solid rgba(255, 255, 255, 0.09);
+      border-radius: 7px;
+      font-size: 11px;
+      color: var(--ink-body);
+      background: transparent;
+      white-space: nowrap;
+    }
+
+    .ag-dot-live {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: #3fa37a;
+      flex-shrink: 0;
+    }
+
+    .ag-body {
+      padding: 24px 24px 26px;
+      display: flex;
+      flex-direction: column;
+      gap: 22px;
+    }
+
+    .ag-panel[hidden] {
+      display: none;
+    }
+
+    .ag-overview {
+      display: grid;
+      grid-template-columns: minmax(0, 17.5rem) minmax(0, 1fr);
+      gap: 26px;
+      align-items: start;
+    }
+
+    .ag-overview-left {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      min-width: 0;
+    }
+
+    .ag-overview-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .ag-headline-val {
+      font-size: 32px;
+      line-height: 36px;
+      font-weight: 600;
+      letter-spacing: -0.8px;
+      color: var(--ink-primary);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .ag-headline-sub {
+      margin-top: 3px;
+      font-size: 11px;
+      color: var(--ink-secondary);
+    }
+
+    .ag-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .ag-row {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    .ag-row-main {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 13px;
+    }
+
+    .ag-row-name {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      color: var(--ink-primary);
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .ag-row-val {
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--ink-primary);
+      font-variant-numeric: tabular-nums;
+      flex-shrink: 0;
+    }
+
+    .ag-row-sub {
+      font-size: 11px;
+      color: var(--ink-secondary);
+      padding-left: 16px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .ag-swatch {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      flex-shrink: 0;
+    }
+
+    .ag-nested {
+      margin-top: 3px;
+      margin-left: 3px;
+      padding-left: 13px;
+      border-left: 1px solid rgba(255, 255, 255, 0.09);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .ag-nested-row {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 11.5px;
+      color: var(--ink-secondary);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .ag-nested-row span:first-child {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .ag-chart-col {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .ag-chart-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .ag-chart-title {
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--ink-primary);
+    }
+
+    .ag-chart-meta {
+      font-size: 11px;
+      color: var(--ink-secondary);
+    }
+
+    .ag-chart-box {
+      display: flex;
+      gap: 8px;
+      align-items: stretch;
+    }
+
+    .ag-yaxis {
+      width: 44px;
+      flex-shrink: 0;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      text-align: right;
       font-size: 10px;
       color: var(--ink-secondary);
+      font-variant-numeric: tabular-nums;
+      padding: 2px 0;
     }
 
-    .harness-row.is-active .harness-status {
-      color: var(--status-green);
+    .ag-plot {
+      flex: 1;
+      min-width: 0;
+      height: 190px;
     }
 
-    .coming-card {
-      background-color: var(--bg-coming);
-      border: 1px solid var(--border-quota);
-      border-radius: 8px;
-      padding: 12px 14px;
+    .ag-plot svg {
+      width: 100%;
+      height: 100%;
+      display: block;
+      overflow: visible;
     }
 
-    .coming-list {
-      margin-top: 8px;
+    .ag-xaxis {
+      display: flex;
+      justify-content: space-between;
+      padding-left: 52px;
+      font-size: 10px;
+      color: var(--ink-secondary);
+      text-transform: uppercase;
+      letter-spacing: 0.3px;
+    }
+
+    .ag-footer-strip {
+      display: grid;
+      grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+      gap: 24px;
+      padding-top: 18px;
+      border-top: 1px solid rgba(255, 255, 255, 0.08);
+      align-items: start;
+    }
+
+    .ag-subhead {
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--ink-primary);
+      margin-bottom: 10px;
+    }
+
+    .ag-metrics {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 10px 14px;
+      margin: 0;
+    }
+
+    .ag-metric dt {
+      font-size: 11px;
+      color: var(--ink-secondary);
+    }
+
+    .ag-metric dd {
+      margin: 2px 0 0;
+      font-size: 14px;
+      font-weight: 500;
+      color: var(--ink-primary);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .ag-share-bar {
+      display: flex;
+      height: 8px;
+      gap: 2px;
+      margin-bottom: 10px;
+    }
+
+    .ag-share-bar > div {
+      height: 100%;
+      border-radius: 2px;
+      min-width: 4px;
+    }
+
+    .ag-share-bar > div:first-child {
+      border-top-left-radius: 999px;
+      border-bottom-left-radius: 999px;
+    }
+
+    .ag-share-bar > div:last-child {
+      border-top-right-radius: 999px;
+      border-bottom-right-radius: 999px;
+    }
+
+    .ag-share-legend {
       display: flex;
       flex-wrap: wrap;
-      gap: 8px 12px;
+      gap: 6px 14px;
+      list-style: none;
       font-size: 11px;
-      line-height: 15px;
       color: var(--ink-secondary);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .ag-share-legend li {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .ag-share-legend .ag-sq {
+      width: 7px;
+      height: 7px;
+      border-radius: 2px;
+    }
+
+    /* Limits view inside preview */
+    .ag-limits {
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+
+    .ag-acct {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .ag-acct-head {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .ag-acct-name {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--ink-primary);
+    }
+
+    .ag-acct-meta {
+      font-size: 11px;
+      color: var(--ink-secondary);
+    }
+
+    .ag-renewal {
+      margin-left: auto;
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.09);
+      background: rgba(255, 255, 255, 0.03);
+      font-size: 10.5px;
+      color: var(--ink-secondary);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .ag-renewal.soon {
+      border-color: rgba(245, 165, 36, 0.45);
+      background: rgba(245, 165, 36, 0.1);
+      color: #f5a524;
+    }
+
+    .ag-wins {
+      display: grid;
+      grid-template-columns: 10.5rem minmax(0, 1fr) 6.5rem;
+      gap: 4px 14px;
+      align-items: center;
+    }
+
+    .ag-win-label {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--ink-secondary);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .ag-win-label strong {
+      font-weight: 500;
+      color: var(--ink-primary);
+    }
+
+    .ag-win-bar {
+      position: relative;
+      height: 20px;
+    }
+
+    .ag-win-track,
+    .ag-win-fill {
+      position: absolute;
+      top: 5px;
+      bottom: 5px;
+      border-radius: 999px;
+    }
+
+    .ag-win-track {
+      left: 0;
+      right: 0;
+      background: rgba(255, 255, 255, 0.07);
+    }
+
+    .ag-win-fill {
+      left: 0;
+    }
+
+    .ag-win-tick {
+      position: absolute;
+      top: 3px;
+      bottom: 3px;
+      width: 2px;
+      transform: translateX(-50%);
+      border-radius: 999px;
+      background: #f5f5f5;
+    }
+
+    .ag-win-reset {
+      font-size: 11px;
+      color: var(--ink-secondary);
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
     }
 
     /* Navigation Row */
@@ -1012,38 +1182,31 @@
         line-height: 36px;
       }
 
-      .dash-sidebar {
-        width: 112px;
-        padding: 14px 10px;
+      .ag-topbar {
+        padding: 10px 12px;
       }
 
-      .dash-nav-item {
-        font-size: 10px;
-        gap: 6px;
+      .ag-window-label,
+      .ag-hide-sm {
+        display: none;
       }
 
-      .dash-main {
-        padding: 14px;
+      .ag-body {
+        padding: 16px;
       }
 
-      .dash-topbar {
-        flex-direction: column;
-        align-items: flex-start;
-        gap: 4px;
-      }
-
-      .gauge-grid {
-        grid-template-columns: repeat(2, 1fr);
-        gap: 10px;
-      }
-
-      .gauge-svg {
-        width: 44px;
-        height: 44px;
-      }
-
-      .dash-lower {
+      .ag-overview,
+      .ag-footer-strip {
         grid-template-columns: 1fr;
+      }
+
+      .ag-metrics {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+
+      .ag-wins {
+        grid-template-columns: minmax(0, 7.5rem) minmax(3rem, 1fr) auto;
+        gap: 4px 10px;
       }
 
       .section-nav {
@@ -1119,194 +1282,195 @@
     </section>
   </div>
 
-  <!-- Dashboard Preview -->
-  <div class="dashboard-wrap" role="region" aria-label="Agent Gauge live dashboard preview">
-    <div class="dashboard-window">
-      <aside class="dash-sidebar">
-        <div>
-          <div class="dash-brand">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#f2f2f2" stroke-width="3" stroke-linecap="round" aria-hidden="true">
-              <path d="M18.36 18.36A9 9 0 1 1 20.49 9" />
-            </svg>
-            <span>gauge</span>
+  <!-- Interactive Dashboard Preview (Sample Data) -->
+  <div class="dashboard-wrap" role="region" aria-label="Interactive Agent Gauge dashboard preview with sample data">
+    <div class="dashboard-window" id="demoWindow">
+      <div class="ag-topbar">
+        <div class="ag-crumbs">
+          <span id="demoCrumb">Usage</span>
+          <span class="ag-demo-badge">Interactive sample</span>
+        </div>
+        <span class="ag-window-label" id="demoWindowLabel">Last 7 days · Dec 24 – Dec 30</span>
+        <div class="ag-topbar-actions">
+          <div class="ag-seg" role="group" aria-label="Preview view">
+            <button type="button" data-demo-tab="cost" aria-pressed="true">Cost</button>
+            <button type="button" data-demo-tab="tokens" aria-pressed="false">Tokens</button>
+            <button type="button" data-demo-tab="limits" aria-pressed="false">Limits</button>
           </div>
-          <div class="dash-section-label">Overview</div>
-          <ul class="dash-nav">
-            <li class="dash-nav-item active">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M12 14l4-4" />
-                <path d="M3.34 19a10 10 0 1 1 17.32 0" />
-              </svg>
-              <span>Dashboard</span>
-            </li>
-            <li class="dash-nav-item">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <line x1="8" y1="6" x2="21" y2="6" />
-                <line x1="8" y1="12" x2="21" y2="12" />
-                <line x1="8" y1="18" x2="21" y2="18" />
-                <line x1="3" y1="6" x2="3.01" y2="6" />
-                <line x1="3" y1="12" x2="3.01" y2="12" />
-                <line x1="3" y1="18" x2="3.01" y2="18" />
-              </svg>
-              <span>Agents</span>
-            </li>
-            <li class="dash-nav-item">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
-                <circle cx="9" cy="7" r="4" />
-                <path d="M23 21v-2a4 4 0 0 0-3-3.87" />
-                <path d="M16 3.13a4 4 0 0 1 0 7.75" />
-              </svg>
-              <span>Accounts</span>
-            </li>
-            <li class="dash-nav-item">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <circle cx="12" cy="12" r="3" />
-                <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
-              </svg>
-              <span>Settings</span>
-            </li>
-            <li class="dash-nav-item">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
-                <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />
-              </svg>
-              <span>Docs</span>
-            </li>
-          </ul>
-        </div>
-        <div class="dash-sidebar-footer">
-          <span>Local</span>
-          <span class="status-dot dot-teal" aria-hidden="true"></span>
-        </div>
-      </aside>
-
-      <div class="dash-main">
-        <div class="dash-topbar">
-          <span>Dashboard</span>
-          <span class="dash-topbar-meta">Last synced 2m ago · Resets in 2h 13m</span>
-        </div>
-
-        <div class="dash-overview">
-          <div class="dash-overview-head">Overview <span>· Updated 2m ago</span></div>
-          <div class="gauge-grid">
-            <!-- 1: Claude Code 79% -->
-            <div class="agent-tile">
-              <svg class="gauge-svg" viewBox="0 0 61 61" aria-hidden="true">
-                <circle class="gauge-track" cx="30.5" cy="30.5" r="27.5" stroke-dasharray="134.39 38.4" transform="rotate(130 30.5 30.5)" />
-                <circle class="gauge-arc" data-pct="0.79" cx="30.5" cy="30.5" r="27.5" stroke="#55b68f" stroke-dasharray="134.39 172.79" stroke-dashoffset="28.22" transform="rotate(130 30.5 30.5)" />
-              </svg>
-              <div class="gauge-val">79%</div>
-              <div class="gauge-tool">Claude Code</div>
-              <div class="gauge-plan">Max</div>
-            </div>
-            <!-- 2: Codex 89% -->
-            <div class="agent-tile">
-              <svg class="gauge-svg" viewBox="0 0 61 61" aria-hidden="true">
-                <circle class="gauge-track" cx="30.5" cy="30.5" r="27.5" stroke-dasharray="134.39 38.4" transform="rotate(130 30.5 30.5)" />
-                <circle class="gauge-arc" data-pct="0.89" cx="30.5" cy="30.5" r="27.5" stroke="#55b68f" stroke-dasharray="134.39 172.79" stroke-dashoffset="14.78" transform="rotate(130 30.5 30.5)" />
-              </svg>
-              <div class="gauge-val">89%</div>
-              <div class="gauge-tool">Codex</div>
-              <div class="gauge-plan">Pro</div>
-            </div>
-            <!-- 3: T3 Code 97% -->
-            <div class="agent-tile">
-              <svg class="gauge-svg" viewBox="0 0 61 61" aria-hidden="true">
-                <circle class="gauge-track" cx="30.5" cy="30.5" r="27.5" stroke-dasharray="134.39 38.4" transform="rotate(130 30.5 30.5)" />
-                <circle class="gauge-arc" data-pct="0.97" cx="30.5" cy="30.5" r="27.5" stroke="#55b68f" stroke-dasharray="134.39 172.79" stroke-dashoffset="4.03" transform="rotate(130 30.5 30.5)" />
-              </svg>
-              <div class="gauge-val">97%</div>
-              <div class="gauge-tool">T3 Code</div>
-              <div class="gauge-plan">Pro</div>
-            </div>
-            <!-- 4: Antigravity 143 -->
-            <div class="agent-tile">
-              <svg class="gauge-svg" viewBox="0 0 61 61" aria-hidden="true">
-                <circle class="gauge-track" cx="30.5" cy="30.5" r="27.5" stroke-dasharray="134.39 38.4" transform="rotate(130 30.5 30.5)" />
-                <circle class="gauge-arc" data-pct="1" cx="30.5" cy="30.5" r="27.5" stroke="#ff6400" stroke-dasharray="134.39 172.79" stroke-dashoffset="0" transform="rotate(130 30.5 30.5)" />
-              </svg>
-              <div class="gauge-val overage">143</div>
-              <div class="gauge-tool">Antigravity</div>
-              <div class="gauge-plan">Pro</div>
-            </div>
-            <!-- 5: Claude 8% -->
-            <div class="agent-tile">
-              <svg class="gauge-svg" viewBox="0 0 61 61" aria-hidden="true">
-                <circle class="gauge-track" cx="30.5" cy="30.5" r="27.5" stroke-dasharray="134.39 38.4" transform="rotate(130 30.5 30.5)" />
-                <circle class="gauge-arc" data-pct="0.08" cx="30.5" cy="30.5" r="27.5" stroke="#bbbbbb" stroke-dasharray="134.39 172.79" stroke-dashoffset="123.64" transform="rotate(130 30.5 30.5)" />
-              </svg>
-              <div class="gauge-val">8%</div>
-              <div class="gauge-tool">Claude</div>
-              <div class="gauge-plan">Max</div>
-            </div>
-            <!-- 6: Kimi Code 7% -->
-            <div class="agent-tile">
-              <svg class="gauge-svg" viewBox="0 0 61 61" aria-hidden="true">
-                <circle class="gauge-track" cx="30.5" cy="30.5" r="27.5" stroke-dasharray="134.39 38.4" transform="rotate(130 30.5 30.5)" />
-                <circle class="gauge-arc" data-pct="0.07" cx="30.5" cy="30.5" r="27.5" stroke="#55b68f" stroke-dasharray="134.39 172.79" stroke-dashoffset="124.98" transform="rotate(130 30.5 30.5)" />
-              </svg>
-              <div class="gauge-val">7%</div>
-              <div class="gauge-tool">Kimi Code</div>
-              <div class="gauge-plan">Pro</div>
-            </div>
-            <!-- 7: Codex Pro (no gauge) -->
-            <div class="agent-tile">
-              <div class="gauge-svg" aria-hidden="true"></div>
-              <div class="gauge-val empty">—</div>
-              <div class="gauge-tool">Codex</div>
-              <div class="gauge-plan">Pro</div>
-            </div>
+          <div class="ag-seg ag-hide-sm" aria-hidden="true">
+            <span>Today</span>
+            <span class="is-active">7 days</span>
+            <span>30 days</span>
+            <span>90 days</span>
           </div>
+          <span class="ag-pill-btn ag-hide-sm" aria-hidden="true"><span class="ag-dot-live"></span>Auto · 45s</span>
+          <span class="ag-pill-btn ag-hide-sm" aria-hidden="true">Skill</span>
+          <span class="ag-pill-btn ag-hide-sm" aria-hidden="true">Access</span>
         </div>
+      </div>
 
-        <div class="dash-lower">
-          <div class="cost-card">
-            <div>
-              <div class="dash-card-label">Estimated Cost</div>
-              <div class="cost-bar-track">
-                <div class="cost-bar-fill" id="costBarFill"></div>
+      <div class="ag-body">
+        <!-- Usage Panel (Cost & Tokens) -->
+        <div class="ag-panel" id="demoUsagePanel">
+          <div class="ag-overview">
+            <div class="ag-overview-left">
+              <div class="ag-overview-head">
+                <div>
+                  <div class="ag-headline-val" id="demoHeadlineVal">$142.80</div>
+                  <div class="ag-headline-sub" id="demoHeadlineSub">Estimated at API rates</div>
+                </div>
+                <div class="ag-seg" role="group" aria-label="Group usage by">
+                  <button type="button" data-demo-group="provider" aria-pressed="true">Providers</button>
+                  <button type="button" data-demo-group="model" aria-pressed="false">Models</button>
+                </div>
+              </div>
+              <div class="ag-list" id="demoList"></div>
+            </div>
+
+            <div class="ag-chart-col">
+              <div class="ag-chart-head">
+                <span class="ag-chart-title" id="demoChartTitle">Cost over time</span>
+                <span class="ag-chart-meta" id="demoChartMeta">4 providers · 2 machines</span>
+              </div>
+              <div class="ag-chart-box">
+                <div class="ag-yaxis" id="demoYAxis"></div>
+                <div class="ag-plot">
+                  <svg id="demoChartSvg" viewBox="0 0 600 190" preserveAspectRatio="none" aria-hidden="true"></svg>
+                </div>
+              </div>
+              <div class="ag-xaxis">
+                <span>Dec 24</span>
+                <span>Dec 26</span>
+                <span>Dec 28</span>
+                <span>Dec 30</span>
               </div>
             </div>
-            <div class="cost-figures">
-              <span class="cost-amount">$186.40</span>
-              <span class="cost-est">of $300 est.</span>
-            </div>
           </div>
 
-          <div class="dash-right-stack">
-            <div class="harnesses-card">
-              <div class="dash-card-label">Active Harnesses</div>
-              <ul class="harness-list">
-                <li class="harness-row is-active">
-                  <span class="harness-left"><span class="status-dot dot-green"></span>T3 Code</span>
-                  <span class="harness-status">Active</span>
-                </li>
-                <li class="harness-row">
-                  <span class="harness-left"><span class="status-dot dot-yellow"></span>Codex</span>
-                  <span class="harness-status">Review</span>
-                </li>
-                <li class="harness-row">
-                  <span class="harness-left"><span class="status-dot dot-yellow"></span>OpenCode</span>
-                  <span class="harness-status">Upcoming</span>
-                </li>
-              </ul>
+          <div class="ag-footer-strip">
+            <div>
+              <div class="ag-subhead">Totals</div>
+              <dl class="ag-metrics">
+                <div class="ag-metric"><dt>Total cost</dt><dd>$142.80</dd></div>
+                <div class="ag-metric"><dt>Sessions</dt><dd>118</dd></div>
+                <div class="ag-metric"><dt>Input</dt><dd>6.2M</dd></div>
+                <div class="ag-metric"><dt>Output</dt><dd>2.1M</dd></div>
+                <div class="ag-metric"><dt>Cache read</dt><dd>20.1M</dd></div>
+              </dl>
+            </div>
+            <div>
+              <div class="ag-subhead" id="demoShareTitle">Provider share</div>
+              <div class="ag-share-bar" id="demoShareBar"></div>
+              <ul class="ag-share-legend" id="demoShareLegend"></ul>
+            </div>
+          </div>
+        </div>
+
+        <!-- Limits Panel -->
+        <div class="ag-panel" id="demoLimitsPanel" hidden>
+          <div class="ag-limits">
+            <div class="ag-acct">
+              <div class="ag-acct-head">
+                <span class="ag-acct-name"><span class="ag-swatch" style="background:#de7356"></span>Claude Code · Work</span>
+                <span class="ag-acct-meta">Max · 5h &amp; 7d windows</span>
+                <span class="ag-renewal">Renews in 12d</span>
+              </div>
+              <div class="ag-wins">
+                <span class="ag-win-label"><span>5-hour</span><strong>82% left</strong></span>
+                <div class="ag-win-bar" aria-label="82% remaining">
+                  <div class="ag-win-track"></div>
+                  <div class="ag-win-fill" style="width:82%;background:#3fa37a"></div>
+                  <div class="ag-win-tick" style="left:66%" title="Expected remaining at even pace"></div>
+                </div>
+                <span class="ag-win-reset">3h 18m</span>
+
+                <span class="ag-win-label"><span>7-day</span><strong>64% left</strong></span>
+                <div class="ag-win-bar" aria-label="64% remaining">
+                  <div class="ag-win-track"></div>
+                  <div class="ag-win-fill" style="width:64%;background:#3fa37a"></div>
+                  <div class="ag-win-tick" style="left:61%" title="Expected remaining at even pace"></div>
+                </div>
+                <span class="ag-win-reset">4d 11h</span>
+              </div>
             </div>
 
-            <div class="coming-card">
-              <div class="dash-card-label">Coming Soon</div>
-              <div class="coming-list">
-                <span>Cursor</span>
-                <span>Warp</span>
-                <span>Trae</span>
-                <span>Antigravity</span>
+            <div class="ag-acct">
+              <div class="ag-acct-head">
+                <span class="ag-acct-name"><span class="ag-swatch" style="background:#3fa37a"></span>Codex</span>
+                <span class="ag-acct-meta">Pro · ChatGPT OAuth</span>
+                <span class="ag-renewal">Renews in 19d</span>
+              </div>
+              <div class="ag-wins">
+                <span class="ag-win-label"><span>5-hour</span><strong>91% left</strong></span>
+                <div class="ag-win-bar" aria-label="91% remaining">
+                  <div class="ag-win-track"></div>
+                  <div class="ag-win-fill" style="width:91%;background:#3fa37a"></div>
+                  <div class="ag-win-tick" style="left:82%"></div>
+                </div>
+                <span class="ag-win-reset">4h 05m</span>
+
+                <span class="ag-win-label"><span>Weekly</span><strong>41% left</strong></span>
+                <div class="ag-win-bar" aria-label="41% remaining">
+                  <div class="ag-win-track"></div>
+                  <div class="ag-win-fill" style="width:41%;background:#f5a524"></div>
+                  <div class="ag-win-tick" style="left:54%"></div>
+                </div>
+                <span class="ag-win-reset">3d 19h</span>
+              </div>
+            </div>
+
+            <div class="ag-acct">
+              <div class="ag-acct-head">
+                <span class="ag-acct-name"><span class="ag-swatch" style="background:#5b9bbd"></span>Antigravity</span>
+                <span class="ag-acct-meta">Pro · Model pools</span>
+                <span class="ag-renewal soon">Renews in 3d</span>
+              </div>
+              <div class="ag-wins">
+                <span class="ag-win-label"><span>Gemini Pro</span><strong>78% left</strong></span>
+                <div class="ag-win-bar" aria-label="78% remaining">
+                  <div class="ag-win-track"></div>
+                  <div class="ag-win-fill" style="width:78%;background:#3fa37a"></div>
+                  <div class="ag-win-tick" style="left:70%"></div>
+                </div>
+                <span class="ag-win-reset">4h 42m</span>
+
+                <span class="ag-win-label"><span>Claude / GPT</span><strong>56% left</strong></span>
+                <div class="ag-win-bar" aria-label="56% remaining">
+                  <div class="ag-win-track"></div>
+                  <div class="ag-win-fill" style="width:56%;background:#3fa37a"></div>
+                  <div class="ag-win-tick" style="left:60%"></div>
+                </div>
+                <span class="ag-win-reset">4h 42m</span>
+              </div>
+            </div>
+
+            <div class="ag-acct">
+              <div class="ag-acct-head">
+                <span class="ag-acct-name"><span class="ag-swatch" style="background:#c99b3b"></span>OpenCode</span>
+                <span class="ag-acct-meta">Go · Workspace limits</span>
+                <span class="ag-renewal">Renews in 18d</span>
+              </div>
+              <div class="ag-wins">
+                <span class="ag-win-label"><span>5-hour</span><strong>88% left</strong></span>
+                <div class="ag-win-bar" aria-label="88% remaining">
+                  <div class="ag-win-track"></div>
+                  <div class="ag-win-fill" style="width:88%;background:#3fa37a"></div>
+                  <div class="ag-win-tick" style="left:58%"></div>
+                </div>
+                <span class="ag-win-reset">2h 50m</span>
+
+                <span class="ag-win-label"><span>Monthly</span><strong>69% left</strong></span>
+                <div class="ag-win-bar" aria-label="69% remaining">
+                  <div class="ag-win-track"></div>
+                  <div class="ag-win-fill" style="width:69%;background:#3fa37a"></div>
+                  <div class="ag-win-tick" style="left:60%"></div>
+                </div>
+                <span class="ag-win-reset">18d</span>
               </div>
             </div>
           </div>
         </div>
       </div>
-
-      <div class="dashboard-fade" aria-hidden="true"></div>
     </div>
   </div>
 
@@ -1343,18 +1507,19 @@
             <path d="M12 7v10" />
             <path d="M15 9.5a2.5 2.5 0 0 0-2.5-1.5h-1a2 2 0 0 0 0 4h1a2 2 0 0 1 0 4h-1A2.5 2.5 0 0 1 9 14.5" />
           </svg>
-          <h3>Cost Visibility</h3>
-          <p>See estimated API cost across providers and accounts. Understand where your budget goes.</p>
+          <h3>Cost &amp; Model Visibility</h3>
+          <p>Switch between provider/account breakdowns and pure per-model trends for cost and tokens — without leaking account details when sharing.</p>
         </article>
 
         <article class="feature-card reveal-fade">
           <svg class="card-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <circle cx="7.5" cy="15.5" r="4.5" />
-            <path d="M21 2l-9.6 9.6" />
-            <path d="M15.5 7.5l3 3L22 7l-3-3" />
+            <rect x="3" y="4" width="18" height="12" rx="2" />
+            <path d="M7 20h10" />
+            <path d="M12 16v4" />
+            <path d="M9 10l2 2 4-4" />
           </svg>
-          <h3>API Key Management</h3>
-          <p>Add provider keys for Anthropic, OpenAI, Gemini, and Kimi. Agent Gauge never stores secrets — it reads from your environment.</p>
+          <h3>One-Click Multi-Machine Sync</h3>
+          <p>Pair another Mac, Windows, or Linux PC with <code>gauge connect</code> — approve once in your browser to mint scoped tokens and start background sync automatically.</p>
         </article>
 
         <article class="feature-card reveal-fade">
@@ -1450,10 +1615,10 @@
               </div>
             </div>
             <div class="setup-step">
-              <p>Background sync keeps usage up to date across machines.</p>
+              <p>Connect another PC with one browser click — tokens and background sync configure themselves.</p>
               <div class="setup-cmd">
-                <span class="setup-cmd-text">macOS LaunchAgent · Linux systemd · Windows Task</span>
-                <button type="button" class="copy-chip" data-copy="gauge sync">Copy</button>
+                <span class="setup-cmd-text">gauge connect https://your-dashboard.workers.dev</span>
+                <button type="button" class="copy-chip" data-copy="gauge connect https://your-dashboard.workers.dev">Copy</button>
               </div>
             </div>
           </div>
@@ -1471,6 +1636,10 @@
           <div class="command-row" data-copy="gauge host">
             <code>gauge host</code>
             <button type="button" class="copy-chip" data-copy="gauge host">Copy</button>
+          </div>
+          <div class="command-row" data-copy="gauge connect https://your-dashboard.workers.dev">
+            <code>gauge connect &lt;url&gt;</code>
+            <button type="button" class="copy-chip" data-copy="gauge connect https://your-dashboard.workers.dev">Copy</button>
           </div>
           <div class="command-row" data-copy="gauge limits">
             <code>gauge limits</code>
@@ -1575,7 +1744,259 @@
   <script>
     (function () {
       const reducedMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-      const ARC_LEN = 134.39;
+
+      // Interactive real-UI dashboard preview (pure sample data)
+      const DEMO_STATE = { tab: 'cost', group: 'provider' };
+      const DEMO_DATA = {
+        provider: {
+          meta: '4 providers · 2 machines',
+          shareTitle: 'Provider share',
+          costMax: 24,
+          tokensMax: 4.5,
+          yCost: ['$24', '$16', '$8', '$0'],
+          yTokens: ['4.5M', '3.0M', '1.5M', '0'],
+          series: [
+            {
+              name: 'Claude Code',
+              color: '#de7356',
+              cost: '$78.40',
+              tokens: '15.2M',
+              share: 54.9,
+              sub: '64 sessions · 2 accounts',
+              accounts: [
+                { name: 'Work', cost: '$56.20', tokens: '10.9M' },
+                { name: 'Personal', cost: '$22.20', tokens: '4.3M' }
+              ],
+              costPts: [9, 13, 11, 16, 14, 10, 12],
+              tokPts: [1.8, 2.5, 2.1, 3.1, 2.7, 1.9, 2.3]
+            },
+            {
+              name: 'Codex',
+              color: '#3fa37a',
+              cost: '$34.10',
+              tokens: '6.8M',
+              share: 23.9,
+              sub: '29 sessions',
+              costPts: [4, 5, 6, 7, 5, 4, 6],
+              tokPts: [0.8, 1.0, 1.2, 1.4, 1.0, 0.8, 1.1]
+            },
+            {
+              name: 'Antigravity',
+              color: '#5b9bbd',
+              cost: '$21.50',
+              tokens: '4.3M',
+              share: 15.1,
+              sub: '17 sessions',
+              costPts: [2, 3, 4, 3, 4, 2.5, 3.5],
+              tokPts: [0.4, 0.6, 0.8, 0.6, 0.8, 0.5, 0.7]
+            },
+            {
+              name: 'OpenCode',
+              color: '#c99b3b',
+              cost: '$8.80',
+              tokens: '2.1M',
+              share: 6.1,
+              sub: '8 sessions',
+              costPts: [1, 1.2, 1.5, 1.1, 1.4, 1.3, 1.3],
+              tokPts: [0.2, 0.3, 0.35, 0.25, 0.35, 0.3, 0.35]
+            }
+          ]
+        },
+        model: {
+          meta: '5 models · provider & account hidden',
+          shareTitle: 'Model share',
+          costMax: 16,
+          tokensMax: 3.0,
+          yCost: ['$16', '$10', '$5', '$0'],
+          yTokens: ['3.0M', '2.0M', '1.0M', '0'],
+          series: [
+            {
+              name: 'claude-opus-4-6',
+              color: '#de7356',
+              cost: '$54.60',
+              tokens: '9.8M',
+              share: 38.2,
+              sub: '39 sessions',
+              costPts: [6, 9, 7.5, 11.5, 9.5, 6.5, 8.2],
+              tokPts: [1.1, 1.6, 1.3, 2.1, 1.7, 1.1, 1.5]
+            },
+            {
+              name: 'gpt-5.3-codex',
+              color: '#3fa37a',
+              cost: '$34.10',
+              tokens: '6.8M',
+              share: 23.9,
+              sub: '29 sessions',
+              costPts: [4, 5, 6, 7, 5, 4, 6],
+              tokPts: [0.8, 1.0, 1.2, 1.4, 1.0, 0.8, 1.1]
+            },
+            {
+              name: 'claude-sonnet-4-6',
+              color: '#9b7bd8',
+              cost: '$23.80',
+              tokens: '5.4M',
+              share: 16.7,
+              sub: '25 sessions',
+              costPts: [3, 4, 3.5, 4.5, 4.5, 3.5, 3.8],
+              tokPts: [0.7, 0.9, 0.8, 1.0, 1.0, 0.8, 0.8]
+            },
+            {
+              name: 'gemini-3-pro',
+              color: '#5b9bbd',
+              cost: '$21.50',
+              tokens: '4.3M',
+              share: 15.1,
+              sub: '17 sessions',
+              costPts: [2, 3, 4, 3, 4, 2.5, 3.5],
+              tokPts: [0.4, 0.6, 0.8, 0.6, 0.8, 0.5, 0.7]
+            },
+            {
+              name: 'glm-5',
+              color: '#c99b3b',
+              cost: '$8.80',
+              tokens: '2.1M',
+              share: 6.1,
+              sub: '8 sessions',
+              costPts: [1, 1.2, 1.5, 1.1, 1.4, 1.3, 1.3],
+              tokPts: [0.2, 0.3, 0.35, 0.25, 0.35, 0.3, 0.35]
+            }
+          ]
+        }
+      };
+
+      function buildAreaPath(points, maxY, width, height) {
+        const padTop = 8;
+        const padBot = 6;
+        const usableH = height - padTop - padBot;
+        const step = width / (points.length - 1);
+        const coords = points.map(function (v, idx) {
+          const x = +(idx * step).toFixed(1);
+          const y = +(height - padBot - (v / maxY) * usableH).toFixed(1);
+          return [x, y];
+        });
+        let line = 'M' + coords[0][0] + ',' + coords[0][1];
+        for (let i = 1; i < coords.length; i++) {
+          const prev = coords[i - 1];
+          const curr = coords[i];
+          const cx = +((prev[0] + curr[0]) / 2).toFixed(1);
+          line += ' C' + cx + ',' + prev[1] + ' ' + cx + ',' + curr[1] + ' ' + curr[0] + ',' + curr[1];
+        }
+        const area = line + ' L' + width + ',' + (height - padBot) + ' L0,' + (height - padBot) + ' Z';
+        return { line: line, area: area };
+      }
+
+      function renderDemo() {
+        const usagePanel = document.getElementById('demoUsagePanel');
+        const limitsPanel = document.getElementById('demoLimitsPanel');
+        const crumb = document.getElementById('demoCrumb');
+        const winLabel = document.getElementById('demoWindowLabel');
+        if (!usagePanel || !limitsPanel) return;
+
+        document.querySelectorAll('[data-demo-tab]').forEach(function (btn) {
+          btn.setAttribute('aria-pressed', String(btn.getAttribute('data-demo-tab') === DEMO_STATE.tab));
+        });
+        document.querySelectorAll('[data-demo-group]').forEach(function (btn) {
+          btn.setAttribute('aria-pressed', String(btn.getAttribute('data-demo-group') === DEMO_STATE.group));
+        });
+
+        const isLimits = DEMO_STATE.tab === 'limits';
+        usagePanel.hidden = isLimits;
+        limitsPanel.hidden = !isLimits;
+        if (crumb) crumb.textContent = isLimits ? 'Limits' : 'Usage';
+        if (winLabel) {
+          winLabel.textContent = isLimits
+            ? 'Live quota windows · Remaining % & pace ticks'
+            : 'Last 7 days · Dec 24 – Dec 30';
+        }
+        if (isLimits) return;
+
+        const isTokens = DEMO_STATE.tab === 'tokens';
+        const data = DEMO_DATA[DEMO_STATE.group] || DEMO_DATA.provider;
+
+        const headVal = document.getElementById('demoHeadlineVal');
+        const headSub = document.getElementById('demoHeadlineSub');
+        const chartTitle = document.getElementById('demoChartTitle');
+        const chartMeta = document.getElementById('demoChartMeta');
+        const yAxis = document.getElementById('demoYAxis');
+        const svg = document.getElementById('demoChartSvg');
+        const listEl = document.getElementById('demoList');
+        const shareTitle = document.getElementById('demoShareTitle');
+        const shareBar = document.getElementById('demoShareBar');
+        const shareLegend = document.getElementById('demoShareLegend');
+
+        if (headVal) headVal.textContent = isTokens ? '28.4M' : '$142.80';
+        if (headSub) headSub.textContent = isTokens ? 'Total tokens across windows' : 'Estimated at API rates';
+        if (chartTitle) chartTitle.textContent = isTokens ? 'Tokens over time' : 'Cost over time';
+        if (chartMeta) chartMeta.textContent = data.meta;
+        if (shareTitle) shareTitle.textContent = data.shareTitle;
+
+        if (yAxis) {
+          const ticks = isTokens ? data.yTokens : data.yCost;
+          yAxis.innerHTML = ticks.map(function (t) { return '<span>' + t + '</span>'; }).join('');
+        }
+
+        if (listEl) {
+          listEl.innerHTML = data.series.map(function (s) {
+            const val = isTokens ? s.tokens : s.cost;
+            let nested = '';
+            if (s.accounts && s.accounts.length) {
+              nested = '<div class="ag-nested">' + s.accounts.map(function (a) {
+                return '<div class="ag-nested-row"><span><span class="ag-swatch" style="width:6px;height:6px;background:' + s.color + ';opacity:.7"></span>' + a.name + '</span><span>' + (isTokens ? a.tokens : a.cost) + '</span></div>';
+              }).join('') + '</div>';
+            }
+            return '<div class="ag-row">'
+              + '<div class="ag-row-main">'
+              + '<span class="ag-row-name"><span class="ag-swatch" style="background:' + s.color + '"></span>' + s.name + '</span>'
+              + '<span class="ag-row-val">' + val + '</span>'
+              + '</div>'
+              + '<span class="ag-row-sub">' + s.sub + '</span>'
+              + nested
+              + '</div>';
+          }).join('');
+        }
+
+        if (svg) {
+          const W = 600;
+          const H = 190;
+          const maxY = isTokens ? data.tokensMax : data.costMax;
+          let html = '';
+          [8, 66, 125, 184].forEach(function (y) {
+            html += '<line x1="0" y1="' + y + '" x2="' + W + '" y2="' + y + '" stroke="rgba(255,255,255,0.06)" stroke-width="1" />';
+          });
+          data.series.forEach(function (s) {
+            const pts = isTokens ? s.tokPts : s.costPts;
+            const path = buildAreaPath(pts, maxY, W, H);
+            html += '<path d="' + path.area + '" fill="' + s.color + '" fill-opacity="0.14" />';
+            html += '<path d="' + path.line + '" fill="none" stroke="' + s.color + '" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" />';
+          });
+          svg.innerHTML = html;
+        }
+
+        if (shareBar && shareLegend) {
+          shareBar.innerHTML = data.series.map(function (s) {
+            return '<div style="width:' + s.share + '%;background:' + s.color + '" title="' + s.name + ': ' + s.share + '%"></div>';
+          }).join('');
+          shareLegend.innerHTML = data.series.map(function (s) {
+            return '<li><span class="ag-sq" style="background:' + s.color + '"></span>' + s.name + ' <span>' + s.share.toFixed(0) + '%</span></li>';
+          }).join('');
+        }
+      }
+
+      document.querySelectorAll('[data-demo-tab]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          DEMO_STATE.tab = btn.getAttribute('data-demo-tab') || 'cost';
+          renderDemo();
+        });
+      });
+
+      document.querySelectorAll('[data-demo-group]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          DEMO_STATE.group = btn.getAttribute('data-demo-group') || 'provider';
+          renderDemo();
+        });
+      });
+
+      renderDemo();
 
       // Copy-to-clipboard handler
       function copyText(text, chipEl) {
@@ -1627,17 +2048,6 @@
       // Enable entrance & scroll choreography
       document.documentElement.classList.add('js-animate');
 
-      const arcs = document.querySelectorAll('.gauge-arc');
-      const costBar = document.getElementById('costBarFill');
-
-      // Prepare gauges at 0 before sweeping
-      arcs.forEach(function (arc) {
-        arc.style.strokeDashoffset = String(ARC_LEN);
-      });
-      if (costBar) {
-        costBar.style.transform = 'scaleX(0)';
-      }
-
       // On-load entrance
       requestAnimationFrame(function () {
         requestAnimationFrame(function () {
@@ -1650,20 +2060,6 @@
 
           const dash = document.querySelector('.dashboard-wrap');
           if (dash) dash.classList.add('is-visible');
-
-          // Sweep gauges left to right after dashboard begins settling
-          setTimeout(function () {
-            arcs.forEach(function (arc, idx) {
-              const pct = parseFloat(arc.getAttribute('data-pct') || '0');
-              const targetOffset = ARC_LEN * (1 - pct);
-              arc.style.transition = 'stroke-dashoffset 700ms cubic-bezier(0.22, 1, 0.36, 1) ' + (idx * 60) + 'ms';
-              arc.style.strokeDashoffset = targetOffset.toFixed(2);
-            });
-            if (costBar) {
-              costBar.style.transition = 'transform 700ms cubic-bezier(0.22, 1, 0.36, 1)';
-              costBar.style.transform = 'scaleX(1)';
-            }
-          }, 420);
         });
       });
 
