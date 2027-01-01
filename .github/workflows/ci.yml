@@ -19,6 +19,44 @@ jobs:
       - run: bash -n install.sh
       - run: npm test
 
+  browsers:
+    name: Browser E2E (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Chromium
+            browser: chromium
+            os: ubuntu-latest
+          - label: Firefox
+            browser: firefox
+            os: ubuntu-latest
+          - label: WebKit (Linux)
+            browser: webkit
+            os: ubuntu-latest
+          - label: WebKit (macOS Safari engine)
+            browser: webkit
+            os: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+      - run: npm ci
+      - name: Install Playwright ${{ matrix.browser }}
+        run: |
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            npx playwright install --with-deps ${{ matrix.browser }}
+          else
+            npx playwright install ${{ matrix.browser }}
+          fi
+      - name: Run ${{ matrix.label }} E2E tests
+        env:
+          PLAYWRIGHT_BROWSER: ${{ matrix.browser }}
+        run: npm run test:browsers
+
   macos-widget:
     runs-on: macos-15
     steps:

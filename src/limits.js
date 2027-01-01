@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { execFile } from "node:child_process";
+import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
 import * as Toml from "smol-toml";
 import { config } from "./config.js";
@@ -722,6 +723,234 @@ async function readAntigravityFallbackAccount(account, settings) {
   }
 }
 
+const OPENCODE_GO_USAGE_URL = "https://opencode.ai/zen/go/v1/usage";
+
+function findOpenCodeBinary() {
+  const binName = process.platform === "win32" ? "opencode.exe" : "opencode";
+  const candidates = [
+    process.env.OPENCODE_BIN,
+    path.join(config.home, ".opencode", "bin", binName),
+    path.join(config.home, ".local", "bin", binName),
+    ...(process.platform === "win32" ? [] : ["/opt/homebrew/bin/opencode", "/usr/local/bin/opencode"]),
+  ].filter(Boolean);
+  for (const candidate of candidates) {
+    try {
+      if (fs.statSync(candidate).isFile()) return candidate;
+    } catch {
+      // Try next location.
+    }
+  }
+  return "opencode";
+}
+
+function budgetPercent(spent, limit) {
+  if (!Number.isFinite(limit) || limit <= 0) return 100;
+  return clampPercent(((Number(spent) || 0) / limit) * 100);
+}
+
+export function parseOpenCodeConsoleLimits(body, checkedAt = new Date().toISOString()) {
+  const data = body?.data;
+  if (!data || typeof data !== "object") return null;
+  const windows = [];
+  const go = data.go;
+  if (go && typeof go === "object") {
+    for (const [key, kind, label, mins] of [
+      ["rolling", "session", "Go session", 300],
+      ["weekly", "weekly", "Go weekly", 10080],
+      ["monthly", "monthly", "Go monthly", undefined],
+    ]) {
+      const w = go[key];
+      if (!w || typeof w !== "object") continue;
+      const usedPercent = w.limited === true ? 100 : clampPercent(w.percent);
+      const resetsAt = isoDate(w.resetsAt);
+      windows.push({
+        id: `go_${key}`,
+        label,
+        kind,
+        usedPercent,
+        ...(resetsAt ? { resetsAt } : {}),
+        ...(mins !== undefined ? { windowDurationMins: mins } : {}),
+      });
+    }
+  }
+  const budgets = Array.isArray(data.budgets) ? data.budgets : [];
+  for (const b of budgets) {
+    if (!b || typeof b !== "object" || !b.id) continue;
+    const scopeLabel = b.shared || b.scope === "combined" ? "Shared" : "Individual";
+    const suffix = `on the ${scopeLabel.toLowerCase()} Console budget`;
+    const models = Array.isArray(b.models) ? b.models : [];
+    const resetsAt = isoDate(b.resetsAt);
+    if (b.per === "model" && b.coverage === "models" && models.length > 0 && models.every((m) => m?.spent !== undefined)) {
+      for (const m of models) {
+        windows.push({
+          id: `budget_${b.id}_${m.providerID}_${m.modelID}`,
+          label: `${m.name} ${suffix}`,
+          kind: "other",
+          usedPercent: budgetPercent(m.spent ?? b.spent, b.limit),
+          ...(resetsAt ? { resetsAt } : {}),
+        });
+      }
+    } else {
+      const target = b.coverage === "all" ? "all spend" : models.map((m) => m?.name).filter(Boolean).join(", ") || "selected models";
+      const label = b.per === "model"
+        ? `Most used model across ${target} ${suffix}`
+        : b.coverage === "all"
+          ? `${scopeLabel} Console budget for all spend`
+          : `${target} ${suffix}`;
+      windows.push({
+        id: `budget_${b.id}`,
+        label,
+        kind: "other",
+        usedPercent: budgetPercent(b.spent, b.limit),
+        ...(resetsAt ? { resetsAt } : {}),
+      });
+    }
+  }
+  if (windows.length === 0) return null;
+  let externalUsage = null;
+  const ws = data.workspace;
+  if (ws && typeof ws.usageURL === "string") {
+    try {
+      const parsed = new URL(ws.usageURL);
+      if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+        externalUsage = { label: (typeof ws.name === "string" && ws.name.trim()) || String(ws.id ?? "OpenCode"), url: parsed.href };
+      }
+    } catch {
+      // Ignore malformed workspace URL.
+    }
+  }
+  return { checkedAt, windows, unavailable: null, externalUsage, source: "OpenCode live API" };
+}
+
+export function parseOpenCodeGoLimits(body, checkedAt = new Date().toISOString()) {
+  const usage = body?.usage;
+  if (!usage || typeof usage !== "object") return null;
+  const windows = [];
+  for (const [key, kind, label, mins] of [
+    ["rolling", "session", "Go session", 300],
+    ["weekly", "weekly", "Go weekly", 10080],
+    ["monthly", "monthly", "Go monthly", undefined],
+  ]) {
+    const w = usage[key];
+    if (!w || typeof w !== "object" || !Number.isFinite(w.percent)) continue;
+    const resetsAt = isoDate(w.resetsAt);
+    windows.push({
+      id: `go_${key}`,
+      label,
+      kind,
+      usedPercent: clampPercent(w.percent),
+      ...(resetsAt ? { resetsAt } : {}),
+      ...(mins !== undefined ? { windowDurationMins: mins } : {}),
+    });
+  }
+  if (windows.length === 0) return null;
+  return { checkedAt, windows, unavailable: null, externalUsage: null, source: "OpenCode Go API" };
+}
+
+async function readOpenCodeApiLimits() {
+  try {
+    const { stdout } = await execFileAsync(
+      findOpenCodeBinary(),
+      ["api", "GET", "/api/experimental/usage/limits"],
+      { timeout: 6000, maxBuffer: 256 * 1024 },
+    );
+    const body = JSON.parse(stdout);
+    return parseOpenCodeConsoleLimits(body, new Date().toISOString());
+  } catch {
+    return null;
+  }
+}
+
+function readOpenCodeGoApiKeys() {
+  const keys = [];
+  if (fs.existsSync(config.opencodeDb)) {
+    let db;
+    try {
+      db = new DatabaseSync(config.opencodeDb, { readOnly: true });
+      db.exec("PRAGMA busy_timeout = 100;");
+      const hasTable = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'credential'").get();
+      if (hasTable) {
+        for (const integrationId of ["opencode", "opencode-go"]) {
+          const row = db
+            .prepare(
+              `SELECT value FROM credential
+               WHERE integration_id = ? AND active IS NOT 0
+               ORDER BY active DESC, time_created DESC, id DESC LIMIT 1`,
+            )
+            .get(integrationId);
+          if (typeof row?.value !== "string") continue;
+          try {
+            const parsed = JSON.parse(row.value);
+            if (parsed?.type !== "key" || typeof parsed.key !== "string") continue;
+            const server = parsed.metadata?.server;
+            if (typeof server === "string") {
+              const url = new URL(server);
+              if (`${url.origin}${url.pathname.replace(/\/+$/, "")}` !== "https://opencode.ai/console") continue;
+            }
+            const trimmed = parsed.key.trim();
+            if (trimmed) keys.push(trimmed);
+          } catch {
+            // Skip malformed credential entry.
+          }
+        }
+      }
+    } catch {
+      // Ignore unreadable OpenCode DB.
+    } finally {
+      db?.close();
+    }
+  }
+  const auth = readJson(path.join(config.opencodeData, "auth.json"), null);
+  const authKey = auth?.["opencode-go"]?.type === "api" && typeof auth["opencode-go"].key === "string"
+    ? auth["opencode-go"].key.trim()
+    : "";
+  const envKey = typeof process.env.OPENCODE_API_KEY === "string" ? process.env.OPENCODE_API_KEY.trim() : "";
+  if (authKey) keys.push(authKey);
+  else if (envKey) keys.push(envKey);
+  return [...new Set(keys)];
+}
+
+async function readOpenCodeGoKeyLimits() {
+  const keys = readOpenCodeGoApiKeys();
+  if (keys.length === 0) return null;
+  for (const key of keys) {
+    try {
+      const response = await fetchJson(OPENCODE_GO_USAGE_URL, { Authorization: `Bearer ${key}` });
+      if (response.status === 401 || response.status === 403) continue;
+      if (!response.ok) return null;
+      return parseOpenCodeGoLimits(response.body, new Date().toISOString());
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+async function readOpenCodeLiveLimits(account = null, settings = {}) {
+  // External OpenCode servers own their credentials; never read the host's account for them.
+  const serverUrl = account?.instanceId
+    ? settings?.providerInstances?.[account.instanceId]?.config?.serverUrl
+    : null;
+  if (typeof serverUrl === "string" && serverUrl.trim()) return null;
+
+  const live = (await readOpenCodeApiLimits()) ?? (await readOpenCodeGoKeyLimits());
+  if (!live?.windows?.length) return null;
+  if (account) {
+    return {
+      ...account,
+      ...live,
+      externalUsage: live.externalUsage ?? account.externalUsage ?? null,
+    };
+  }
+  return {
+    id: "standalone:opencode",
+    provider: "opencode",
+    label: "OpenCode",
+    instanceId: null,
+    ...live,
+  };
+}
+
 const lastGoodFile = () => path.join(config.stateDir, "last-good-limits.json");
 
 function saveLastGood(store) {
@@ -766,7 +995,14 @@ let forcedInFlight = null;
 let fetchGeneration = 0;
 
 export function knownLimitAccountIds() {
-  const ids = new Set(["zai-live", "kimi-live", "standalone:claude", "standalone:codex", "standalone:antigravity"]);
+  const ids = new Set([
+    "zai-live",
+    "kimi-live",
+    "standalone:claude",
+    "standalone:codex",
+    "standalone:antigravity",
+    "standalone:opencode",
+  ]);
   for (const account of readT3Limits()) ids.add(account.id);
   return ids;
 }
@@ -824,12 +1060,31 @@ export function compareLimitAccounts(a, b, now = Date.now()) {
 
 function mergeLimits(custom, settings) {
   const fallbacks = custom.antigravityFallbacks ?? new Map();
+  const openCodeLive = custom.openCodeLive ?? null;
   const t3Accounts = readT3Limits().map((account) => {
+    if (account.provider === "opencode" && openCodeLive?.windows?.length) {
+      const liveMs = Date.parse(openCodeLive.checkedAt ?? "");
+      const cachedMs = Date.parse(account.checkedAt ?? "");
+      if (!account.windows?.length || !Number.isFinite(cachedMs) || (Number.isFinite(liveMs) && liveMs >= cachedMs)) {
+        return {
+          ...account,
+          ...openCodeLive,
+          id: account.id,
+          label: account.label,
+          instanceId: account.instanceId,
+          driver: account.driver,
+          externalUsage: openCodeLive.externalUsage ?? account.externalUsage ?? null,
+        };
+      }
+    }
     if (account.windows?.length) return account;
     return fallbacks.get(account.id) ?? account;
   });
   const t3Providers = new Set(t3Accounts.map((a) => a.provider));
   const extra = [...custom.accounts];
+  if (!t3Providers.has("opencode") && openCodeLive?.windows?.length) {
+    extra.push({ ...openCodeLive, id: "standalone:opencode", instanceId: null });
+  }
   if (!t3Providers.has("codex")) {
     const standaloneCodex = readStandaloneCodexLimits();
     if (standaloneCodex) extra.push(standaloneCodex);
@@ -875,14 +1130,16 @@ async function fetchCustomLimits(settings) {
   const missingAntigravity = config.liveLimits
     ? t3Accounts.filter((account) => account.provider === "antigravity" && !account.windows?.length)
     : [];
+  const t3OpenCode = t3Accounts.find((account) => account.provider === "opencode") ?? null;
   const needStandaloneClaude = config.liveLimits && !t3Providers.has("claude");
   const needStandaloneAntigravity = config.liveLimits && !t3Providers.has("antigravity");
 
   let value;
   if (config.liveLimits) {
-    const [zai, kimi, standaloneClaude, standaloneAntigravity, ...antigravityResults] = await Promise.all([
+    const [zai, kimi, openCodeLive, standaloneClaude, standaloneAntigravity, ...antigravityResults] = await Promise.all([
       readZaiLimits(settings),
       readKimiLimits(settings),
+      readOpenCodeLiveLimits(t3OpenCode, settings),
       needStandaloneClaude ? readStandaloneClaudeLimits() : Promise.resolve(null),
       needStandaloneAntigravity
         ? readAntigravityFallbackAccount(
@@ -903,7 +1160,7 @@ async function fetchCustomLimits(settings) {
     if (hasT3 || kimi.windows?.length > 0 || fs.existsSync(config.kimiHome)) accounts.push(kimi);
     if (standaloneClaude) accounts.push(standaloneClaude);
     if (standaloneAntigravity) accounts.push(standaloneAntigravity);
-    value = { accounts, antigravityFallbacks };
+    value = { accounts, antigravityFallbacks, openCodeLive };
   } else {
     value = {
       accounts: [
@@ -911,6 +1168,7 @@ async function fetchCustomLimits(settings) {
         { id: "kimi-live", provider: "kimi", label: "Kimi Code", ...unavailable("Live limit lookup is disabled.", "unsupported"), source: "Kimi managed API" },
       ],
       antigravityFallbacks: new Map(),
+      openCodeLive: null,
     };
   }
   if (generation === fetchGeneration || !customCache) customCache = { time: Date.now(), value };

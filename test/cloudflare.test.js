@@ -588,3 +588,163 @@ test("skill coverage is synced per machine, cleaned, and visible only to the own
   assert.equal((await callWorker(env, "/api/skill", { headers: readAuth })).status, 403);
   assert.equal((await callWorker(env, "/api/skill")).status, 401);
 });
+
+test("multi-machine limits and usage deduplicate matching accounts with different instance IDs", async () => {
+  const { env } = await createTestEnv("owner-passphrase-123456");
+  const login = await callWorker(env, "/api/auth/login", { method: "POST", body: { passphrase: "owner-passphrase-123456" } });
+  const cookie = login.headers.get("set-cookie").split(";")[0];
+  const syncTok = (await callWorker(env, "/api/tokens", {
+    method: "POST",
+    headers: { Cookie: cookie },
+    body: { name: "Sync", scope: "sync" },
+  })).json.token;
+
+  const older = "2027-01-01T20:00:00.000Z";
+  const newer = "2027-01-01T22:00:00.000Z";
+  const reset = new Date(Date.now() + 48 * 3600000).toISOString();
+
+  // Save a renewal override under the Mac's instance ID before Windows pushes a fresher reading under a different ID.
+  const saveRenewal = await callWorker(env, "/api/renewals", {
+    method: "PUT",
+    headers: { Cookie: cookie },
+    body: { accountId: "t3:claudeAgent_2", date: "2027-02-15", cadence: "monthly" },
+  });
+  assert.equal(saveRenewal.status, 200);
+
+  const agg = (costUsd, tokens) => ({
+    totals: { uncachedInputTokens: tokens, cachedInputTokens: 0, cacheCreationTokens: 0, outputTokens: 0, reasoningTokens: 0 },
+    totalTokens: tokens,
+    costUsd,
+    cacheSavingsUsd: 0,
+    categoryCostUsd: { input: costUsd, cacheRead: 0, cacheWrite: 0, output: 0 },
+    records: 1,
+    sessions: 1,
+    unpricedTokens: 0,
+    costSource: "priced",
+  });
+
+  await callWorker(env, "/api/sync", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${syncTok}` },
+    body: {
+      machineId: "mac",
+      machineLabel: "Mac",
+      limits: [
+        sanitizeAccountLimit({
+          id: "t3:claudeAgent_2",
+          provider: "claude",
+          label: "Claude MSD",
+          checkedAt: older,
+          windows: [{ id: "seven_day", label: "Weekly", kind: "weekly", usedPercent: 80, resetsAt: reset }],
+        }),
+        sanitizeAccountLimit({
+          id: "t3:claudeAgent_claude_hamza",
+          provider: "claude",
+          label: "Claude Hamza",
+          checkedAt: newer,
+          windows: [{ id: "seven_day", label: "Weekly", kind: "weekly", usedPercent: 50, resetsAt: reset }],
+        }),
+        sanitizeAccountLimit({
+          id: "t3:claudeAgent",
+          provider: "claude",
+          label: "Claude",
+          checkedAt: older,
+          windows: [{ id: "seven_day", label: "Weekly", kind: "weekly", usedPercent: 90, resetsAt: reset }],
+        }),
+      ],
+      usage: {
+        7: {
+          summary: agg(10, 1000),
+          providers: [{
+            provider: "claude",
+            multiAccount: true,
+            ...agg(10, 1000),
+            accounts: [{ id: "claudeAgent_2", label: "Claude MSD", provider: "claude", ...agg(10, 1000) }],
+          }],
+          models: [],
+          trend: [{ bucket: "2027-01-01", provider: "claude", tokens: 1000, costUsd: 10 }],
+          accountTrend: [{ bucket: "2027-01-01", provider: "claude", accountId: "claudeAgent_2", tokens: 1000, costUsd: 10 }],
+          modelTrend: [],
+          sources: [],
+          meta: { sinceMs: Date.now() - 7 * 86400000, untilMs: Date.now(), timeZone: "UTC", recordsScanned: 1 },
+        },
+      },
+    },
+  });
+
+  await callWorker(env, "/api/sync", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${syncTok}` },
+    body: {
+      machineId: "win",
+      machineLabel: "Windows",
+      limits: [
+        sanitizeAccountLimit({
+          id: "t3:claude_msd",
+          provider: "claude",
+          label: "Claude MSD",
+          checkedAt: newer,
+          windows: [{ id: "seven_day", label: "Weekly", kind: "weekly", usedPercent: 87, resetsAt: reset }],
+        }),
+        sanitizeAccountLimit({
+          id: "t3:claude_hamza",
+          provider: "claude",
+          label: "Claude Hamza",
+          checkedAt: older,
+          windows: [{ id: "seven_day", label: "Weekly", kind: "weekly", usedPercent: 45, resetsAt: reset }],
+        }),
+        sanitizeAccountLimit({
+          id: "standalone:claude",
+          provider: "claude",
+          label: "Claude Code",
+          checkedAt: newer,
+          windows: [{ id: "seven_day", label: "Weekly", kind: "weekly", usedPercent: 95, resetsAt: reset }],
+        }),
+      ],
+      usage: {
+        7: {
+          summary: agg(5, 500),
+          providers: [{
+            provider: "claude",
+            multiAccount: true,
+            ...agg(5, 500),
+            accounts: [{ id: "claude_msd", label: "Claude MSD", provider: "claude", ...agg(5, 500) }],
+          }],
+          models: [],
+          trend: [{ bucket: "2027-01-01", provider: "claude", tokens: 500, costUsd: 5 }],
+          accountTrend: [{ bucket: "2027-01-01", provider: "claude", accountId: "claude_msd", tokens: 500, costUsd: 5 }],
+          modelTrend: [],
+          sources: [],
+          meta: { sinceMs: Date.now() - 7 * 86400000, untilMs: Date.now(), timeZone: "UTC", recordsScanned: 1 },
+        },
+      },
+    },
+  });
+
+  const limRes = await callWorker(env, "/api/limits", { headers: { Cookie: cookie } });
+  assert.equal(limRes.status, 200);
+  const limits = limRes.json.limits;
+  assert.equal(limits.length, 3);
+
+  const msd = limits.find((a) => a.label === "Claude MSD");
+  assert.equal(msd.id, "t3:claudeAgent_2"); // Keeps the alias ID that owns the renewal override
+  assert.equal(msd.windows[0].usedPercent, 87); // Uses fresher Windows reading
+  assert.equal(msd.renewal?.anchorDate, "2027-02-15"); // Preserves renewal override across alias IDs
+
+  const hamza = limits.find((a) => a.label === "Claude Hamza");
+  assert.equal(hamza.windows[0].usedPercent, 50); // Uses fresher Mac reading
+
+  const mainClaude = limits.find((a) => a.id === "t3:claudeAgent");
+  assert.ok(mainClaude); // Prefers t3: canonical ID over standalone:
+  assert.equal(mainClaude.windows[0].usedPercent, 95); // Uses fresher standalone reading
+
+  // Usage accounts and accountTrend also merge across different machine instance IDs
+  const dashRes = await callWorker(env, "/api/dashboard?days=7", { headers: { Cookie: cookie } });
+  assert.equal(dashRes.status, 200);
+  const claudeAccounts = dashRes.json.providers.find((p) => p.provider === "claude").accounts;
+  assert.equal(claudeAccounts.length, 1);
+  assert.equal(claudeAccounts[0].label, "Claude MSD");
+  assert.equal(claudeAccounts[0].costUsd, 15);
+  assert.equal(dashRes.json.accountTrend.length, 1);
+  assert.equal(dashRes.json.accountTrend[0].costUsd, 15);
+});

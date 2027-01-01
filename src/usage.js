@@ -366,6 +366,7 @@ export function aggregateRecords(records, options) {
   const models = new Map();
   const trend = new Map();
   const accountTrend = new Map();
+  const modelTrend = new Map();
   const hourly = untilMs - sinceMs <= 36 * 3600000;
   for (const record of deduped) {
     const rate = resolve(record);
@@ -388,6 +389,14 @@ export function aggregateRecords(records, options) {
     const recordTokens = totalTokens(record.totals);
     point.tokens += recordTokens;
     point.costUsd += priced.costUsd;
+
+    const modelTrendKey = `${bucket}\0${record.provider}\0${record.model}`;
+    if (!modelTrend.has(modelTrendKey)) {
+      modelTrend.set(modelTrendKey, { bucket, provider: record.provider, model: record.model, tokens: 0, costUsd: 0 });
+    }
+    const modelPoint = modelTrend.get(modelTrendKey);
+    modelPoint.tokens += recordTokens;
+    modelPoint.costUsd += priced.costUsd;
 
     // Always bucket records into an account (using a synthetic "Other" bucket when unattributed)
     // so multi-account breakdowns and stacked chart bands reconcile 100% with provider totals.
@@ -448,6 +457,7 @@ export function aggregateRecords(records, options) {
     accountTrend: [...accountTrend.values()]
       .filter((point) => multiProviderSet.has(point.provider))
       .sort((a, b) => a.bucket.localeCompare(b.bucket)),
+    modelTrend: [...modelTrend.values()].sort((a, b) => a.bucket.localeCompare(b.bucket)),
     duplicatesDropped,
     records: deduped.length,
   };

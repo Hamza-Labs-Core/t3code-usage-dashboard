@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 
 // config.js reads these once at import, so point every source at an empty home first.
@@ -15,7 +16,9 @@ Object.assign(process.env, {
   KIMI_CODE_HOME: path.join(home, ".kimi-code"),
   OPENCODE_DATA_DIR: path.join(home, "opencode"),
 });
-const { collectAllUsage, findT3ScanCache, readT3AntigravityUsage } = await import("../src/collectors.js");
+const { collectAllUsage, findT3ScanCache, readStandaloneOpenCodeUsage, readT3AntigravityUsage } = await import("../src/collectors.js");
+const { parseOpenCodeConsoleLimits, parseOpenCodeGoLimits } = await import("../src/limits.js");
+const { aggregateRecords } = await import("../src/usage.js");
 after(() => fs.rmSync(home, { recursive: true, force: true }));
 
 const userdata = path.join(home, ".t3", "userdata");
@@ -110,4 +113,181 @@ test("Antigravity copies that share an id count once", () => {
   assert.equal(source.status, "ok");
   assert.deepEqual(records.map((r) => r.totals.outputTokens).sort(), [1, 9]);
   assert.equal(records[0].rateModel, "gemini/gemini-4-neon");
+});
+
+test("OpenCode usage counts reasoning in output, deduplicates forks, and marks gateway free models as $0", () => {
+  const ocDir = path.join(home, "opencode");
+  fs.mkdirSync(ocDir, { recursive: true });
+  const dbPath = path.join(ocDir, "opencode.db");
+  const db = new DatabaseSync(dbPath);
+  db.exec(`
+    CREATE TABLE session_v2 (
+      id TEXT PRIMARY KEY,
+      fork_session_id TEXT,
+      fork_boundary TEXT,
+      time_created INTEGER NOT NULL
+    );
+    CREATE TABLE session_message (
+      id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL,
+      type TEXT NOT NULL,
+      seq INTEGER NOT NULL,
+      time_created INTEGER NOT NULL,
+      data TEXT NOT NULL
+    );
+  `);
+  const t1 = now - 60_000;
+  const t2 = now - 30_000;
+  const tFork = now - 20_000;
+  const t3 = now - 10_000;
+  db.prepare("INSERT INTO session_v2 VALUES (?, ?, ?, ?)").run("ses_parent", null, null, t1 - 1000);
+  db.prepare("INSERT INTO session_v2 VALUES (?, ?, ?, ?)").run(
+    "ses_fork",
+    "ses_parent",
+    JSON.stringify({ type: "through", messageID: "msg_1" }),
+    tFork,
+  );
+  const insertMsg = db.prepare("INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?)");
+  // Paid Go model with reasoning tokens and cost: 0 (subscription) -> output = 200 + 500, reportedCostUsd = null
+  insertMsg.run("msg_1", "ses_parent", "assistant", 1, t1, JSON.stringify({
+    time: { created: t1 },
+    model: { id: "glm-5.4", providerID: "opencode-go" },
+    cost: 0,
+    tokens: { input: 1000, output: 200, reasoning: 500, cache: { read: 3000, write: 0 } },
+  }));
+  // Forked copy of msg_1 under a new ID must NOT be double-counted.
+  insertMsg.run("msg_1_copy", "ses_fork", "assistant", 1, t1, JSON.stringify({
+    time: { created: t1 },
+    model: { id: "glm-5.4", providerID: "opencode-go" },
+    cost: 0,
+    tokens: { input: 1000, output: 200, reasoning: 500, cache: { read: 3000, write: 0 } },
+  }));
+  // Free gateway model -> reportedCostUsd = 0, no opencode_go rateModel prefix.
+  insertMsg.run("msg_2", "ses_fork", "compaction", 2, t3, JSON.stringify({
+    time: { created: t3 },
+    model: { id: "deepseek-v4.1-flash-free", providerID: "opencode" },
+    cost: 0,
+    tokens: { input: 400, output: 50, reasoning: 25, cache: { read: 0, write: 0 } },
+  }));
+  // Non-assistant/compaction row with tokens must be ignored.
+  insertMsg.run("msg_user", "ses_parent", "user", 2, t2, JSON.stringify({
+    time: { created: t2 },
+    model: { id: "glm-5.4", providerID: "opencode-go" },
+    tokens: { input: 9999, output: 9999, reasoning: 0, cache: { read: 0, write: 0 } },
+  }));
+  db.close();
+
+  const { records, source } = readStandaloneOpenCodeUsage(since, { force: true });
+  assert.equal(source.status, "ok");
+  assert.equal(records.length, 2);
+
+  const paid = records.find((r) => r.dedupeKey === "opencode:msg_1");
+  assert.equal(paid.model, "glm-5.4");
+  assert.equal(paid.rateModel, "opencode_go/glm-5.4");
+  assert.equal(paid.totals.outputTokens, 700);
+  assert.equal(paid.totals.reasoningTokens, 500);
+  assert.equal(paid.reportedCostUsd, null);
+
+  const free = records.find((r) => r.dedupeKey === "opencode:msg_2");
+  assert.equal(free.model, "deepseek-v4.1-flash-free");
+  assert.equal(free.rateModel, undefined);
+  assert.equal(free.totals.outputTokens, 75);
+  assert.equal(free.reportedCostUsd, 0);
+});
+
+test("OpenCode live limit parsers map Console and Go API payloads accurately", () => {
+  const checkedAt = "2026-12-28T14:00:00.000Z";
+  const consoleLimits = parseOpenCodeConsoleLimits({
+    data: {
+      workspace: { id: "wrk_1", name: "Default", usageURL: "https://opencode.ai/console/wrk_1/activity/overview" },
+      go: {
+        rolling: { percent: 98, limited: true, resetsAt: 1798471459000 },
+        weekly: { percent: 43, limited: false, resetsAt: 1799020800000 },
+        monthly: { percent: 24, limited: false, resetsAt: 1800983218000 },
+      },
+      budgets: [
+        { id: "b1", limit: 50, spent: 12.5, scope: "combined", per: "set", coverage: "all", models: [], shared: true, resetsAt: 1800983218000 },
+      ],
+    },
+  }, checkedAt);
+  assert.equal(consoleLimits.source, "OpenCode live API");
+  assert.equal(consoleLimits.externalUsage.url, "https://opencode.ai/console/wrk_1/activity/overview");
+  assert.deepEqual(
+    consoleLimits.windows.map((w) => [w.id, w.usedPercent, w.kind]),
+    [
+      ["go_rolling", 100, "session"],
+      ["go_weekly", 43, "weekly"],
+      ["go_monthly", 24, "monthly"],
+      ["budget_b1", 25, "other"],
+    ],
+  );
+
+  const goLimits = parseOpenCodeGoLimits({
+    usage: {
+      rolling: { percent: 60, resetsAt: "2026-12-28T16:00:00.000Z" },
+      weekly: { percent: 30, resetsAt: "2027-01-04T00:00:00.000Z" },
+      monthly: { percent: 15, resetsAt: "2027-01-26T17:00:00.000Z" },
+    },
+  }, checkedAt);
+  assert.equal(goLimits.source, "OpenCode Go API");
+  assert.deepEqual(goLimits.windows.map((w) => [w.id, w.usedPercent]), [["go_rolling", 60], ["go_weekly", 30], ["go_monthly", 15]]);
+});
+
+test("aggregateRecords produces per-model trend buckets matching totals", () => {
+  const t = now - 3600_000;
+  const agg = aggregateRecords(
+    [
+      {
+        provider: "claude",
+        accountId: "claudeAgent",
+        accountLabel: "Main",
+        timestampMs: t,
+        model: "claude-opus-5-6",
+        sessionId: "s1",
+        totals: { uncachedInputTokens: 1000, cachedInputTokens: 0, cacheCreationTokens: 0, outputTokens: 500, reasoningTokens: 0 },
+        reportedCostUsd: 0.25,
+        speed: "standard",
+        dedupeKey: "k1",
+      },
+      {
+        provider: "claude",
+        accountId: "second",
+        accountLabel: "Second",
+        timestampMs: t,
+        model: "claude-opus-5-6",
+        sessionId: "s2",
+        totals: { uncachedInputTokens: 2000, cachedInputTokens: 0, cacheCreationTokens: 0, outputTokens: 500, reasoningTokens: 0 },
+        reportedCostUsd: 0.5,
+        speed: "standard",
+        dedupeKey: "k2",
+      },
+      {
+        provider: "opencode",
+        timestampMs: t,
+        model: "glm-5.4",
+        sessionId: "s3",
+        totals: { uncachedInputTokens: 500, cachedInputTokens: 0, cacheCreationTokens: 0, outputTokens: 500, reasoningTokens: 0 },
+        reportedCostUsd: 0.1,
+        speed: "standard",
+        dedupeKey: "k3",
+      },
+    ],
+    {
+      sinceMs: since,
+      untilMs: now,
+      timeZone: "UTC",
+      rates: new Map(),
+      overrides: new Map(),
+      aliases: new Map(),
+      modelFilter: null,
+      multiAccountProviders: new Set(["claude"]),
+    },
+  );
+  assert.equal(agg.modelTrend.length, 2);
+  const opus = agg.modelTrend.find((pt) => pt.model === "claude-opus-5-6");
+  assert.equal(opus.tokens, 4000);
+  assert.equal(opus.costUsd, 0.75);
+  const glm = agg.modelTrend.find((pt) => pt.model === "glm-5.4");
+  assert.equal(glm.tokens, 1000);
+  assert.equal(glm.costUsd, 0.1);
 });

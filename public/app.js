@@ -26,6 +26,22 @@ function accountColor(provider, index) {
   const base = providerColor(provider);
   return ACCOUNT_SHADES[index % ACCOUNT_SHADES.length](base);
 }
+const MODEL_COLORS = [
+  "#d97757",
+  "#8c7bd1",
+  "#5b9bbd",
+  "#3fa37a",
+  "#c9a13b",
+  "#e06c9f",
+  "#4ecdc4",
+  "#f5f5f5",
+];
+const OTHER_MODEL_COLOR = "#737373";
+const MAX_MODEL_SERIES = 8;
+const OTHER_MODEL_KEY = "__other_models";
+const modelSeriesKey = (model) => `model:${encodeURIComponent(model)}`;
+const isModelSeriesHidden = (key) => state.hiddenModels.has(key);
+
 const seriesKey = (provider, accountId) =>
   accountId ? `${encodeURIComponent(provider)}:${encodeURIComponent(accountId)}` : encodeURIComponent(provider);
 const isSeriesHidden = (provider, accountId) =>
@@ -86,7 +102,43 @@ function writeHiddenSeries(activeSeries = null) {
   writePreference("hiddenSeries", JSON.stringify([...state.hiddenSeries].slice(0, 64)));
 }
 
+function readHiddenModels() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem("usage.hiddenModels") ?? "[]");
+    return new Set(Array.isArray(parsed) ? parsed.filter((item) => typeof item === "string").slice(0, 64) : []);
+  } catch {
+    return new Set();
+  }
+}
+function writeHiddenModels(activeSeries = null) {
+  if (activeSeries) {
+    const activeKeys = new Set(activeSeries.map((s) => s.key));
+    for (const key of [...state.hiddenModels]) {
+      if (!activeKeys.has(key)) state.hiddenModels.delete(key);
+    }
+  }
+  writePreference("hiddenModels", JSON.stringify([...state.hiddenModels].slice(0, 64)));
+}
+
 const timeShort = new Intl.DateTimeFormat(undefined, { timeStyle: "medium" });
+
+function parseConnectHash(hash = location.hash) {
+  if (typeof hash !== "string" || !hash.startsWith("#connect?")) return null;
+  const params = new URLSearchParams(hash.slice("#connect?".length));
+  const port = Number(params.get("port"));
+  const reqState = params.get("state") ?? "";
+  if (!Number.isInteger(port) || port < 1024 || port > 65535) return null;
+  if (!/^[A-Za-z0-9_-]{16,128}$/.test(reqState)) return null;
+  const machine = (params.get("machine") ?? "New machine").trim().slice(0, 64) || "New machine";
+  const platform = (params.get("platform") ?? "").trim().slice(0, 40);
+  return { port, state: reqState, machine, platform };
+}
+
+const initialConnectReq = parseConnectHash();
+const initialConnectedBanner = location.hash === "#connected";
+if (initialConnectedBanner) {
+  history.replaceState(null, "", `${location.pathname}${location.search}`);
+}
 
 const state = {
   mode: "local",
@@ -98,6 +150,10 @@ const state = {
   skill: null,
   skillBusy: false,
   skillError: null,
+  connectReq: initialConnectReq,
+  connectBusy: false,
+  connectError: null,
+  connectedNotice: initialConnectedBanner,
   tokens: [],
   machines: [],
   newToken: null,
@@ -105,6 +161,7 @@ const state = {
   authBusy: false,
   days: Number(readPreference("days", "7", (v) => ["1", "7", "30", "90"].includes(v))),
   metric: readPreference("metric", "cost", (v) => ["cost", "tokens", "limits"].includes(v)),
+  groupBy: readPreference("groupBy", "provider", (v) => v === "provider" || v === "model"),
   autoRefresh: readPreference("autoRefresh", "1", (v) => v === "0" || v === "1") === "1",
   breakdown: "model",
   data: null,
@@ -115,6 +172,7 @@ const state = {
   editingRenewal: null,
   savingRenewal: false,
   hiddenSeries: readHiddenSeries(),
+  hiddenModels: readHiddenModels(),
   error: null,
   retryAttempt: 0,
   nextRetryAt: null,
@@ -609,7 +667,8 @@ function syncControls() {
   $("accessBtn").setAttribute("aria-pressed", String(state.accessOpen));
   $("skillBtn").hidden = !authed;
   $("skillBtn").setAttribute("aria-pressed", String(state.skillOpen));
-  $("skillView").hidden = !authed || !state.skillOpen;
+  $("skillView").hidden = !authed || !state.skillOpen || Boolean(state.connectReq);
+  $("connectView").hidden = !authed || !state.connectReq;
 
   if (!authed) {
     $("periodGroup").hidden = true;
@@ -619,6 +678,12 @@ function syncControls() {
     $("errorView").hidden = true;
     $("usageView").hidden = true;
     $("limitsView").hidden = true;
+    return;
+  }
+  if (state.connectReq) {
+    for (const id of ["periodGroup", "windowLabel", "accessView", "skillView", "errorView", "usageView", "limitsView"]) $(id).hidden = true;
+    $("crumbTitle").textContent = "Connect device";
+    syncAutoRefreshStatus();
     return;
   }
   if (state.skillOpen) {
@@ -664,41 +729,100 @@ function renderAuthView() {
   const host = $("authView");
   if (!host) return;
   if (state.mode !== "cloudflare" || state.authenticated) {
+    if (host.dataset.authMode) {
+      host.innerHTML = "";
+      delete host.dataset.authMode;
+    }
+    return;
+  }
+  const desiredMode = state.configured ? "login" : "setup";
+  // Mount the auth form once and update busy/error state in place.
+  // Replacing <form> via innerHTML during submit detaches the active element and triggers
+  // Safari AutoFill crashes when WBSAutoFillJavaScriptInjectionController fills or submits.
+  if (host.dataset.authMode !== desiredMode) {
+    host.dataset.authMode = desiredMode;
+    if (desiredMode === "setup") {
+      host.innerHTML = `<section class="auth-card">
+        <h1>Complete owner setup</h1>
+        <p>Set your owner passphrase using your one-time <code>SETUP_TOKEN</code> Worker secret, or configure <code>OWNER_PASSPHRASE_HASH</code> via <code>npm run cf:hash-passphrase</code>.</p>
+        <form id="auth-setup-form" class="auth-form" method="post" action="/api/auth/setup" data-auth-setup-form>
+          <input type="text" id="auth-setup-username" name="username" value="owner" autocomplete="username" tabindex="-1" aria-hidden="true" class="sr-only">
+          <label class="auth-field" for="auth-setup-token">
+            <span>Setup token</span>
+            <input type="password" id="auth-setup-token" name="setupToken" autocomplete="off" required>
+          </label>
+          <label class="auth-field" for="auth-setup-passphrase">
+            <span>New owner passphrase (min 12 chars)</span>
+            <input type="password" id="auth-setup-passphrase" name="passphrase" minlength="12" autocomplete="new-password" required>
+          </label>
+          <p class="auth-error" role="alert" data-auth-error hidden></p>
+          <button type="submit" class="btn-small primary" data-auth-submit>Save owner passphrase</button>
+        </form>
+      </section>`;
+    } else {
+      host.innerHTML = `<section class="auth-card">
+        <h1>Sign in to Usage Dashboard</h1>
+        <p data-auth-subtitle></p>
+        <form id="auth-login-form" class="auth-form" method="post" action="/api/auth/login" data-auth-login-form>
+          <input type="text" id="auth-username" name="username" value="owner" autocomplete="username" tabindex="-1" aria-hidden="true" class="sr-only">
+          <label class="auth-field" for="auth-passphrase">
+            <span>Owner passphrase</span>
+            <input type="password" id="auth-passphrase" name="passphrase" autocomplete="current-password" required>
+          </label>
+          <p class="auth-error" role="alert" data-auth-error hidden></p>
+          <button type="submit" class="btn-small primary" data-auth-submit>Sign in</button>
+        </form>
+      </section>`;
+    }
+  }
+  const subtitleEl = host.querySelector("[data-auth-subtitle]");
+  if (subtitleEl) {
+    subtitleEl.textContent = state.connectReq
+      ? `Sign in to approve connecting ${state.connectReq.machine} to this dashboard.`
+      : "Private self-hosted dashboard. Only the owner can view usage and manage sync or agent tokens.";
+  }
+  const errEl = host.querySelector("[data-auth-error]");
+  if (errEl) {
+    errEl.textContent = state.authError ?? "";
+    errEl.hidden = !state.authError;
+  }
+  const submitBtn = host.querySelector("[data-auth-submit]");
+  if (submitBtn) {
+    submitBtn.disabled = state.authBusy;
+    submitBtn.textContent = desiredMode === "setup"
+      ? (state.authBusy ? "Saving…" : "Save owner passphrase")
+      : (state.authBusy ? "Signing in…" : "Sign in");
+  }
+  for (const input of host.querySelectorAll('input[type="password"]')) {
+    input.readOnly = state.authBusy;
+  }
+}
+
+function renderConnectView() {
+  const host = $("connectView");
+  if (!host) return;
+  if (state.mode !== "cloudflare" || !state.authenticated || !state.connectReq) {
     host.innerHTML = "";
     return;
   }
-  const errHtml = state.authError ? `<p class="auth-error" role="alert">${escapeHtml(state.authError)}</p>` : "";
-  const disabled = state.authBusy ? " disabled" : "";
-  if (!state.configured) {
-    host.innerHTML = `<section class="auth-card">
-      <h1>Complete owner setup</h1>
-      <p>Set your owner passphrase using your one-time <code>SETUP_TOKEN</code> Worker secret, or configure <code>OWNER_PASSPHRASE_HASH</code> via <code>npm run cf:hash-passphrase</code>.</p>
-      <form class="auth-form" data-auth-setup-form>
-        <label class="auth-field">
-          <span>Setup token</span>
-          <input type="password" name="setupToken" autocomplete="off" required${disabled}>
-        </label>
-        <label class="auth-field">
-          <span>New owner passphrase (min 12 chars)</span>
-          <input type="password" name="passphrase" minlength="12" autocomplete="new-password" required${disabled}>
-        </label>
-        ${errHtml}
-        <button type="submit" class="btn-small primary"${disabled}>${state.authBusy ? "Saving…" : "Save owner passphrase"}</button>
-      </form>
-    </section>`;
-    return;
-  }
+  const req = state.connectReq;
+  const errHtml = state.connectError ? `<p class="auth-error" role="alert">${escapeHtml(state.connectError)}</p>` : "";
+  const disabled = state.connectBusy ? " disabled" : "";
   host.innerHTML = `<section class="auth-card">
-    <h1>Sign in to Usage Dashboard</h1>
-    <p>Private self-hosted dashboard. Only the owner can view usage and manage sync or agent tokens.</p>
-    <form class="auth-form" data-auth-login-form>
-      <label class="auth-field">
-        <span>Owner passphrase</span>
-        <input type="password" name="passphrase" autocomplete="current-password" required autofocus${disabled}>
-      </label>
-      ${errHtml}
-      <button type="submit" class="btn-small primary"${disabled}>${state.authBusy ? "Signing in…" : "Sign in"}</button>
-    </form>
+    <h1>Connect ${escapeHtml(req.machine)}</h1>
+    <p>Approve this device to sync its AI usage &amp; limits to your dashboard and install the read-only agent skill.</p>
+    <dl class="connect-meta">
+      <div><dt>Machine</dt><dd>${escapeHtml(req.machine)}</dd></div>
+      ${req.platform ? `<div><dt>Platform</dt><dd>${escapeHtml(req.platform)}</dd></div>` : ""}
+      <div><dt>Tokens</dt><dd><code>sync</code> (push only) + <code>limits:read</code> (agent skill)</dd></div>
+      <div><dt>Callback</dt><dd><code>http://127.0.0.1:${req.port}/callback</code></dd></div>
+    </dl>
+    <p class="account-empty">You can revoke these tokens anytime from the Access panel.</p>
+    ${errHtml}
+    <div class="error-page-actions">
+      <button type="button" class="btn-small primary" data-connect-approve${disabled}>${state.connectBusy ? "Creating tokens…" : "Approve & connect"}</button>
+      <button type="button" class="btn-small" data-connect-cancel${disabled}>Cancel</button>
+    </div>
   </section>`;
 }
 
@@ -727,6 +851,9 @@ async function loadAccessPanel() {
 function renderAccessView() {
   const host = $("accessView");
   if (!host || !state.accessOpen) return;
+  const prevForm = host.querySelector("[data-create-token-form]");
+  const draftName = state.newToken ? "" : (prevForm?.querySelector('input[name="name"]')?.value ?? "");
+  const draftScope = state.newToken ? "sync" : (prevForm?.querySelector('select[name="scope"]')?.value ?? "sync");
   const origin = window.location.origin;
   const reveal = state.newToken ? (() => {
     const cmd = state.newToken.scope === "sync"
@@ -765,27 +892,42 @@ function renderAccessView() {
     <td><button type="button" class="btn-small danger" data-delete-machine="${escapeHtml(m.id)}">Remove</button></td>
   </tr>`).join("");
 
+  const connectCmd = `gauge connect "${origin}"`;
+  const unixInstallConnect = `curl -fsSL https://gauge.hamzalabs.dev/install.sh | AGENT_GAUGE_CONNECT_URL="${origin}" bash`;
+  const winInstallConnect = `$env:AGENT_GAUGE_CONNECT_URL="${origin}"; irm https://gauge.hamzalabs.dev/install.ps1 | iex`;
+
   host.innerHTML = `
     <section class="access-card">
       <div class="section-head">
-        <h2>Scoped API tokens</h2>
+        <h2>Connect another computer</h2>
         <div class="error-banner-actions">
           <button type="button" class="btn-small" data-close-access>Back to dashboard</button>
           <button type="button" class="btn-small danger" data-logout>Sign out</button>
         </div>
       </div>
+      <p class="muted" style="margin:0;font-size:12px">Run one command on your other Mac, Linux, or Windows PC — it opens this page to approve in one click, creates tokens automatically, installs the agent skill, and starts background sync.</p>
+      <ul class="skill-list">
+        <li><span><code>${escapeHtml(unixInstallConnect)}</code><small>macOS / Linux — install &amp; connect in one step</small></span><button type="button" class="link-btn" data-copy="${escapeHtml(unixInstallConnect)}">Copy</button></li>
+        <li><span><code>${escapeHtml(winInstallConnect)}</code><small>Windows (PowerShell) — install &amp; connect in one step</small></span><button type="button" class="link-btn" data-copy="${escapeHtml(winInstallConnect)}">Copy</button></li>
+        <li><span><code>${escapeHtml(connectCmd)}</code><small>Already installed — pair this machine</small></span><button type="button" class="link-btn" data-copy="${escapeHtml(connectCmd)}">Copy</button></li>
+      </ul>
+    </section>
+    <section class="access-card">
+      <div class="section-head">
+        <h2>Scoped API tokens</h2>
+      </div>
       <p class="muted" style="margin:0;font-size:12px">Create least-privilege tokens: <code>sync</code> can only push snapshots from your machine; <code>limits:read</code> lets AI agents check limits without seeing usage history or modifying data.</p>
       <form class="access-form" data-create-token-form>
         <label class="auth-field">
           <span>Token name</span>
-          <input type="text" name="name" placeholder="e.g. Mac Studio sync or Agent skill" maxlength="64" required>
+          <input type="text" name="name" placeholder="e.g. Mac Studio sync or Agent skill" maxlength="64" value="${escapeHtml(draftName)}" required>
         </label>
         <label class="auth-field">
           <span>Scope</span>
           <select name="scope">
-            <option value="sync">sync (push snapshots only)</option>
-            <option value="limits:read">limits:read (agent skill — limits only)</option>
-            <option value="usage:read">usage:read (limits + usage summary)</option>
+            <option value="sync"${draftScope === "sync" ? " selected" : ""}>sync (push snapshots only)</option>
+            <option value="limits:read"${draftScope === "limits:read" ? " selected" : ""}>limits:read (agent skill — limits only)</option>
+            <option value="usage:read"${draftScope === "usage:read" ? " selected" : ""}>usage:read (limits + usage summary)</option>
           </select>
         </label>
         <button type="submit" class="btn-small primary">Create token</button>
@@ -990,6 +1132,12 @@ function renderErrorView() {
 
 function renderNotices() {
   const parts = [];
+  if (state.connectedNotice) {
+    parts.push(`<div class="token-reveal" role="status" style="margin-bottom:20px;flex-direction:row;align-items:center;justify-content:space-between">
+      <span><strong>Device connected!</strong> Syncing its first snapshot now — it will appear shortly.</span>
+      <button type="button" class="btn-small" data-dismiss-connected>Dismiss</button>
+    </div>`);
+  }
   const view = activeView();
   const err = state.error && !state.error.dismissed && (state.error.view === view || state.error.view === "global")
     ? state.error
@@ -1072,106 +1220,237 @@ function buildChartSeries(providers, metric) {
   return series;
 }
 
+function mergeModelsByName(rawModels, metric) {
+  const byModel = new Map();
+  for (const row of rawModels ?? []) {
+    if (!row || (row.totalTokens <= 0 && row.costUsd <= 0)) continue;
+    let entry = byModel.get(row.model);
+    if (!entry) {
+      entry = {
+        model: row.model,
+        totalTokens: 0,
+        costUsd: 0,
+        sessions: 0,
+        records: 0,
+        unpricedTokens: 0,
+        costSource: row.costSource ?? "modelPriced",
+      };
+      byModel.set(row.model, entry);
+    }
+    entry.totalTokens += Number(row.totalTokens) || 0;
+    entry.costUsd += Number(row.costUsd) || 0;
+    entry.sessions += Number(row.sessions) || 0;
+    entry.records += Number(row.records) || 0;
+    entry.unpricedTokens += Number(row.unpricedTokens) || (row.costSource === "unpriced" ? Number(row.totalTokens) || 0 : 0);
+  }
+  const merged = [...byModel.values()].map((entry) => ({
+    ...entry,
+    costSource: entry.totalTokens > 0 && entry.unpricedTokens >= entry.totalTokens
+      ? "unpriced"
+      : entry.unpricedTokens > 0
+        ? "partial"
+        : "modelPriced",
+  }));
+  const value = (row) => (metric === "tokens" ? row.totalTokens : row.costUsd);
+  return merged.sort((a, b) => value(b) - value(a) || b.totalTokens - a.totalTokens || a.model.localeCompare(b.model));
+}
+
+function buildModelSeries(mergedModels) {
+  const top = mergedModels.slice(0, MAX_MODEL_SERIES);
+  const rest = mergedModels.slice(MAX_MODEL_SERIES);
+  const colorMap = new Map();
+  const series = top.map((m, idx) => {
+    const color = MODEL_COLORS[idx % MODEL_COLORS.length];
+    colorMap.set(m.model, color);
+    return {
+      key: modelSeriesKey(m.model),
+      kind: "model",
+      model: m.model,
+      label: m.model,
+      color,
+      row: m,
+    };
+  });
+  if (rest.length > 0) {
+    const otherNames = new Set();
+    const otherRow = {
+      model: `Other (${rest.length} models)`,
+      totalTokens: 0,
+      costUsd: 0,
+      sessions: 0,
+      records: 0,
+      unpricedTokens: 0,
+    };
+    for (const m of rest) {
+      otherNames.add(m.model);
+      colorMap.set(m.model, OTHER_MODEL_COLOR);
+      otherRow.totalTokens += m.totalTokens;
+      otherRow.costUsd += m.costUsd;
+      otherRow.sessions += m.sessions;
+      otherRow.records += m.records;
+      otherRow.unpricedTokens += m.unpricedTokens;
+    }
+    otherRow.costSource = otherRow.totalTokens > 0 && otherRow.unpricedTokens >= otherRow.totalTokens
+      ? "unpriced"
+      : "modelPriced";
+    series.push({
+      key: OTHER_MODEL_KEY,
+      kind: "model",
+      model: null,
+      otherModels: otherNames,
+      label: otherRow.model,
+      color: OTHER_MODEL_COLOR,
+      row: otherRow,
+    });
+  }
+  return { series, colorMap };
+}
+
 function renderUsage() {
   const data = state.data;
   if (!data) return;
   const metric = state.metric === "tokens" ? "tokens" : "cost";
+  const byModel = state.groupBy === "model";
   const value = (row) => (metric === "tokens" ? row.totalTokens : row.costUsd);
   const summary = data.summary;
   const providers = data.providers.filter((row) => row.totalTokens > 0 || row.costUsd > 0).sort((a, b) => value(b) - value(a));
-  const totalCost = providers.reduce((sum, row) => sum + row.costUsd, 0);
-  const totalTokens = providers.reduce((sum, row) => sum + row.totalTokens, 0);
+  const mergedModels = byModel ? mergeModelsByName(data.models, metric) : [];
+  const totalCost = byModel
+    ? mergedModels.reduce((sum, row) => sum + row.costUsd, 0)
+    : providers.reduce((sum, row) => sum + row.costUsd, 0);
+  const totalTokens = byModel
+    ? mergedModels.reduce((sum, row) => sum + row.totalTokens, 0)
+    : providers.reduce((sum, row) => sum + row.totalTokens, 0);
   const unpricedShare = summary.totalTokens > 0 ? summary.unpricedTokens / summary.totalTokens : 0;
   const { hourly, periods } = periodsFor(data.meta);
 
-  const chartSeries = buildChartSeries(providers, metric);
-  const visibleSeries = chartSeries.filter((item) => !isSeriesHidden(item.provider, item.accountId));
-  const hiddenCount = chartSeries.length - visibleSeries.length;
+  let chartSeries;
+  let visibleSeries;
+  let overviewRows;
+  let modelColorMap = null;
 
-  const providerRows = providers.map((row) => {
-    const share = metric === "cost" ? (totalCost > 0 ? row.costUsd / totalCost : 0) : (totalTokens > 0 ? row.totalTokens / totalTokens : 0);
-    const sub = metric === "cost"
-      ? `${formatPercent(share)} of cost · ${formatTokens(row.totalTokens)} tokens`
-      : `${formatPercent(share)} of tokens · ${formatUsd(row.costUsd)}`;
-    const accounts = (row.accounts ?? []).filter((a) => a.totalTokens > 0 || a.costUsd > 0);
-    const isMulti = row.multiAccount && accounts.length > 0;
-    const baseColor = providerColor(row.provider);
-    const label = providerLabel(row.provider);
-    const amountText = metric === "cost"
-      ? (row.costSource === "unpriced" ? "Unpriced" : formatUsd(row.costUsd))
-      : formatTokens(row.totalTokens);
-    const amount = metric === "cost" && row.costSource === "unpriced"
-      ? '<span class="muted">Unpriced</span>'
-      : escapeHtml(amountText);
-
-    if (!isMulti) {
-      const key = seriesKey(row.provider, null);
-      const visible = !isSeriesHidden(row.provider, null);
+  if (byModel) {
+    const built = buildModelSeries(mergedModels);
+    chartSeries = built.series;
+    modelColorMap = built.colorMap;
+    visibleSeries = chartSeries.filter((item) => !isModelSeriesHidden(item.key));
+    overviewRows = chartSeries.map((item) => {
+      const row = item.row;
+      const visible = !isModelSeriesHidden(item.key);
+      const share = metric === "cost" ? (totalCost > 0 ? row.costUsd / totalCost : 0) : (totalTokens > 0 ? row.totalTokens / totalTokens : 0);
+      const sub = metric === "cost"
+        ? `${formatPercent(share)} of cost · ${formatTokens(row.totalTokens)} tokens`
+        : `${formatPercent(share)} of tokens · ${formatUsd(row.costUsd)}`;
+      const amountText = metric === "cost"
+        ? (row.costSource === "unpriced" ? "Unpriced" : formatUsd(row.costUsd))
+        : formatTokens(row.totalTokens);
+      const amount = metric === "cost" && row.costSource === "unpriced"
+        ? '<span class="muted">Unpriced</span>'
+        : escapeHtml(amountText);
       return `<div class="provider${visible ? "" : " off"}">
         <div class="provider-row">
-          <button type="button" class="provider-toggle" data-toggle-series="${escapeHtml(key)}" aria-pressed="${visible}" aria-label="${escapeHtml(`${label}, ${amountText}, ${visible ? "shown" : "hidden"} on chart`)}" title="Toggle ${escapeHtml(label)} on chart">
+          <button type="button" class="provider-toggle" data-toggle-series="${escapeHtml(item.key)}" aria-pressed="${visible}" aria-label="${escapeHtml(`${item.label}, ${amountText}, ${visible ? "shown" : "hidden"} on chart`)}" title="Toggle ${escapeHtml(item.label)} on chart">
             <span class="pr-line">
-              <span class="pr-name"><span class="dot${visible ? "" : " off"}" style="--dot-color:${baseColor}"></span>
+              <span class="pr-name"><span class="dot${visible ? "" : " off"}" style="--dot-color:${item.color}"></span>
+                <span class="truncate">${escapeHtml(item.label)}</span>
+                <span class="sessions figure">${plural(row.sessions, "session", "sessions")}</span></span>
+              <span class="pr-val figure">${amount}</span>
+            </span>
+            <span class="provider-sub figure">${sub}</span>
+          </button>
+          <button type="button" class="solo-btn" data-solo-series="${escapeHtml(item.key)}" aria-label="Show only ${escapeHtml(item.label)}" title="Show only ${escapeHtml(item.label)}">Only</button>
+        </div>
+      </div>`;
+    }).join("");
+  } else {
+    chartSeries = buildChartSeries(providers, metric);
+    visibleSeries = chartSeries.filter((item) => !isSeriesHidden(item.provider, item.accountId));
+    overviewRows = providers.map((row) => {
+      const share = metric === "cost" ? (totalCost > 0 ? row.costUsd / totalCost : 0) : (totalTokens > 0 ? row.totalTokens / totalTokens : 0);
+      const sub = metric === "cost"
+        ? `${formatPercent(share)} of cost · ${formatTokens(row.totalTokens)} tokens`
+        : `${formatPercent(share)} of tokens · ${formatUsd(row.costUsd)}`;
+      const accounts = (row.accounts ?? []).filter((a) => a.totalTokens > 0 || a.costUsd > 0);
+      const isMulti = row.multiAccount && accounts.length > 0;
+      const baseColor = providerColor(row.provider);
+      const label = providerLabel(row.provider);
+      const amountText = metric === "cost"
+        ? (row.costSource === "unpriced" ? "Unpriced" : formatUsd(row.costUsd))
+        : formatTokens(row.totalTokens);
+      const amount = metric === "cost" && row.costSource === "unpriced"
+        ? '<span class="muted">Unpriced</span>'
+        : escapeHtml(amountText);
+
+      if (!isMulti) {
+        const key = seriesKey(row.provider, null);
+        const visible = !isSeriesHidden(row.provider, null);
+        return `<div class="provider${visible ? "" : " off"}">
+          <div class="provider-row">
+            <button type="button" class="provider-toggle" data-toggle-series="${escapeHtml(key)}" aria-pressed="${visible}" aria-label="${escapeHtml(`${label}, ${amountText}, ${visible ? "shown" : "hidden"} on chart`)}" title="Toggle ${escapeHtml(label)} on chart">
+              <span class="pr-line">
+                <span class="pr-name"><span class="dot${visible ? "" : " off"}" style="--dot-color:${baseColor}"></span>
+                  <span class="truncate">${escapeHtml(label)}</span>
+                  <span class="sessions figure">${plural(row.sessions, "session", "sessions")}</span></span>
+                <span class="pr-val figure">${amount}</span>
+              </span>
+              <span class="provider-sub figure">${sub}</span>
+            </button>
+            <button type="button" class="solo-btn" data-solo-series="${escapeHtml(key)}" aria-label="Show only ${escapeHtml(label)}" title="Show only ${escapeHtml(label)}">Only</button>
+          </div>
+        </div>`;
+      }
+
+      const shades = shadeIndexMap(row.provider, accounts);
+      const sortedAccounts = [...accounts].sort((a, b) => value(b) - value(a));
+      const visibleAccountCount = sortedAccounts.filter((a) => !isSeriesHidden(row.provider, a.id)).length;
+      const parentState = visibleAccountCount === 0 ? "off" : visibleAccountCount < sortedAccounts.length ? "partial" : "on";
+      const parentPressed = parentState === "partial" ? "mixed" : String(parentState === "on");
+
+      const nestedRows = sortedAccounts.map((account) => {
+        const key = seriesKey(row.provider, account.id);
+        const visible = !isSeriesHidden(row.provider, account.id);
+        const shade = accountColor(row.provider, shades.get(account.id) ?? 0);
+        const accShare = metric === "cost"
+          ? (totalCost > 0 ? account.costUsd / totalCost : 0)
+          : (totalTokens > 0 ? account.totalTokens / totalTokens : 0);
+        const accAmountText = metric === "cost"
+          ? (account.costSource === "unpriced" ? "Unpriced" : formatUsd(account.costUsd))
+          : formatTokens(account.totalTokens);
+        const accAmount = metric === "cost" && account.costSource === "unpriced"
+          ? '<span class="muted">Unpriced</span>'
+          : escapeHtml(accAmountText);
+        return `<div class="provider-row nested-row${visible ? "" : " off"}">
+          <button type="button" class="provider-toggle nested-toggle" data-toggle-series="${escapeHtml(key)}" aria-pressed="${visible}" aria-label="${escapeHtml(`${account.label}, ${accAmountText}, ${visible ? "shown" : "hidden"} on chart`)}" title="Toggle ${escapeHtml(account.label)} on chart">
+            <span class="pr-line">
+              <span class="pr-name"><span class="dot sm${visible ? "" : " off"}" style="--dot-color:${shade}"></span>
+                <span class="truncate">${escapeHtml(account.label)}</span>
+                <span class="sessions figure">${formatPercent(accShare)}</span></span>
+              <span class="pr-val figure">${accAmount}</span>
+            </span>
+          </button>
+          <button type="button" class="solo-btn" data-solo-series="${escapeHtml(key)}" aria-label="Show only ${escapeHtml(account.label)}" title="Show only ${escapeHtml(account.label)}">Only</button>
+        </div>`;
+      }).join("");
+
+      return `<div class="provider provider-group${parentState === "off" ? " off" : ""}">
+        <div class="provider-row">
+          <button type="button" class="provider-toggle" data-toggle-provider="${escapeHtml(row.provider)}" aria-pressed="${parentPressed}" aria-label="${escapeHtml(`${label}, ${amountText}, ${parentState === "on" ? "all accounts shown" : parentState === "partial" ? "some accounts shown" : "hidden"} on chart`)}" title="Toggle all ${escapeHtml(label)} accounts on chart">
+            <span class="pr-line">
+              <span class="pr-name"><span class="dot ${parentState === "off" ? "off" : parentState === "partial" ? "partial" : ""}" style="--dot-color:${baseColor}"></span>
                 <span class="truncate">${escapeHtml(label)}</span>
                 <span class="sessions figure">${plural(row.sessions, "session", "sessions")}</span></span>
               <span class="pr-val figure">${amount}</span>
             </span>
             <span class="provider-sub figure">${sub}</span>
           </button>
-          <button type="button" class="solo-btn" data-solo-series="${escapeHtml(key)}" aria-label="Show only ${escapeHtml(label)}" title="Show only ${escapeHtml(label)}">Only</button>
+          <button type="button" class="solo-btn" data-solo-provider="${escapeHtml(row.provider)}" aria-label="Show only ${escapeHtml(label)}" title="Show only ${escapeHtml(label)}">Only</button>
         </div>
-      </div>`;
-    }
-
-    const shades = shadeIndexMap(row.provider, accounts);
-    const sortedAccounts = [...accounts].sort((a, b) => value(b) - value(a));
-    const visibleAccountCount = sortedAccounts.filter((a) => !isSeriesHidden(row.provider, a.id)).length;
-    const parentState = visibleAccountCount === 0 ? "off" : visibleAccountCount < sortedAccounts.length ? "partial" : "on";
-    const parentPressed = parentState === "partial" ? "mixed" : String(parentState === "on");
-
-    const nestedRows = sortedAccounts.map((account) => {
-      const key = seriesKey(row.provider, account.id);
-      const visible = !isSeriesHidden(row.provider, account.id);
-      const shade = accountColor(row.provider, shades.get(account.id) ?? 0);
-      const accShare = metric === "cost"
-        ? (totalCost > 0 ? account.costUsd / totalCost : 0)
-        : (totalTokens > 0 ? account.totalTokens / totalTokens : 0);
-      const accAmountText = metric === "cost"
-        ? (account.costSource === "unpriced" ? "Unpriced" : formatUsd(account.costUsd))
-        : formatTokens(account.totalTokens);
-      const accAmount = metric === "cost" && account.costSource === "unpriced"
-        ? '<span class="muted">Unpriced</span>'
-        : escapeHtml(accAmountText);
-      return `<div class="provider-row nested-row${visible ? "" : " off"}">
-        <button type="button" class="provider-toggle nested-toggle" data-toggle-series="${escapeHtml(key)}" aria-pressed="${visible}" aria-label="${escapeHtml(`${account.label}, ${accAmountText}, ${visible ? "shown" : "hidden"} on chart`)}" title="Toggle ${escapeHtml(account.label)} on chart">
-          <span class="pr-line">
-            <span class="pr-name"><span class="dot sm${visible ? "" : " off"}" style="--dot-color:${shade}"></span>
-              <span class="truncate">${escapeHtml(account.label)}</span>
-              <span class="sessions figure">${formatPercent(accShare)}</span></span>
-            <span class="pr-val figure">${accAmount}</span>
-          </span>
-        </button>
-        <button type="button" class="solo-btn" data-solo-series="${escapeHtml(key)}" aria-label="Show only ${escapeHtml(account.label)}" title="Show only ${escapeHtml(account.label)}">Only</button>
+        <div class="provider-accounts">${nestedRows}</div>
       </div>`;
     }).join("");
+  }
 
-    return `<div class="provider provider-group${parentState === "off" ? " off" : ""}">
-      <div class="provider-row">
-        <button type="button" class="provider-toggle" data-toggle-provider="${escapeHtml(row.provider)}" aria-pressed="${parentPressed}" aria-label="${escapeHtml(`${label}, ${amountText}, ${parentState === "on" ? "all accounts shown" : parentState === "partial" ? "some accounts shown" : "hidden"} on chart`)}" title="Toggle all ${escapeHtml(label)} accounts on chart">
-          <span class="pr-line">
-            <span class="pr-name"><span class="dot ${parentState === "off" ? "off" : parentState === "partial" ? "partial" : ""}" style="--dot-color:${baseColor}"></span>
-              <span class="truncate">${escapeHtml(label)}</span>
-              <span class="sessions figure">${plural(row.sessions, "session", "sessions")}</span></span>
-            <span class="pr-val figure">${amount}</span>
-          </span>
-          <span class="provider-sub figure">${sub}</span>
-        </button>
-        <button type="button" class="solo-btn" data-solo-provider="${escapeHtml(row.provider)}" aria-label="Show only ${escapeHtml(label)}" title="Show only ${escapeHtml(label)}">Only</button>
-      </div>
-      <div class="provider-accounts">${nestedRows}</div>
-    </div>`;
-  }).join("");
-
+  const hiddenCount = chartSeries.length - visibleSeries.length;
   const unpricedInfo = metric === "cost" && unpricedShare > 0
     ? `<span class="info" data-tip="API estimate excludes ${escapeHtml(formatPercent(unpricedShare))} unpriced tokens.">${infoIcon}</span>`
     : "";
@@ -1180,7 +1459,7 @@ function renderUsage() {
   const chartFilterMeta = hiddenCount > 0
     ? `<span class="chart-filter-meta">Showing ${visibleSeries.length} of ${chartSeries.length} · <button type="button" class="link-btn" data-show-all-series>Show all</button></span>`
     : chartSeries.length > 1
-      ? '<span class="chart-filter-meta muted">Click providers to filter</span>'
+      ? `<span class="chart-filter-meta muted">Click ${byModel ? "models" : "providers"} to filter</span>`
       : "";
   const totals = summary.totals;
   const shares = metric === "tokens"
@@ -1200,11 +1479,17 @@ function renderUsage() {
   $("usageView").innerHTML = `
     <section class="overview">
       <div class="overview-left">
-        <div class="headline">
-          <p class="headline-value figure">${metric === "cost" ? formatUsd(summary.costUsd) : formatTokens(summary.totalTokens)}</p>
-          <p class="headline-sub"><span><span class="figure">${plural(summary.sessions, "session", "sessions")}</span>${metric === "cost" ? " · API estimate" : ""}</span>${unpricedInfo}</p>
+        <div class="overview-head">
+          <div class="headline">
+            <p class="headline-value figure">${metric === "cost" ? formatUsd(summary.costUsd) : formatTokens(summary.totalTokens)}</p>
+            <p class="headline-sub"><span><span class="figure">${plural(summary.sessions, "session", "sessions")}</span>${metric === "cost" ? " · API estimate" : ""}</span>${unpricedInfo}</p>
+          </div>
+          <div class="segmented" role="group" aria-label="Group usage by">
+            <button type="button" data-group-by="provider" aria-pressed="${!byModel}">Providers</button>
+            <button type="button" data-group-by="model" aria-pressed="${byModel}">Models</button>
+          </div>
         </div>
-        ${providerRows || '<p class="muted">No activity in this window.</p>'}
+        ${overviewRows || '<p class="muted">No activity in this window.</p>'}
       </div>
       <div class="chart-col">
         <div class="chart-head">
@@ -1236,12 +1521,14 @@ function renderUsage() {
           <button type="button" data-breakdown="time" aria-pressed="${state.breakdown === "time"}">${hourly ? "Hour" : "Day"}</button>
         </div>
       </div>
-      <div class="table-wrap">${state.breakdown === "model" ? modelTable(metric) : timeTable(providers, periods, hourly)}</div>
+      <div class="table-wrap">${state.breakdown === "model"
+        ? modelTable(metric, { byModel, mergedModels, modelColorMap })
+        : (byModel ? modelTimeTable(chartSeries, periods, hourly, metric) : timeTable(providers, periods, hourly))}</div>
     </section>
 
     ${footnote()}
   `;
-  renderChart(visibleSeries, chartSeries.length, periods, hourly, metric);
+  renderChart(visibleSeries, chartSeries.length, periods, hourly, metric, { byModel });
 }
 
 const metricCell = (label, value) => `<div class="metric"><dt>${label}</dt><dd class="figure">${value}</dd></div>`;
@@ -1259,20 +1546,24 @@ function shareBar(label, segments, format) {
   </div>`;
 }
 
-function modelTable(metric) {
-  const models = [...state.data.models].sort((a, b) => (metric === "tokens" ? b.totalTokens - a.totalTokens : b.costUsd - a.costUsd || b.totalTokens - a.totalTokens));
+function modelTable(metric, { byModel = false, mergedModels = null, modelColorMap = null } = {}) {
+  const models = byModel
+    ? (mergedModels ?? mergeModelsByName(state.data.models, metric))
+    : [...state.data.models].sort((a, b) => (metric === "tokens" ? b.totalTokens - a.totalTokens : b.costUsd - a.costUsd || b.totalTokens - a.totalTokens));
   const field = (model) => (metric === "tokens" ? model.totalTokens : model.costUsd);
   const peak = models.reduce((max, model) => Math.max(max, field(model)), 0);
   const total = models.reduce((sum, model) => sum + field(model), 0);
   const rows = models.map((model, index) => {
     const v = field(model);
+    const color = byModel ? (modelColorMap?.get(model.model) ?? OTHER_MODEL_COLOR) : providerColor(model.provider);
+    const dotTitle = byModel ? "" : ` title="${escapeHtml(providerLabel(model.provider))}"`;
     const bar = v > 0 && peak > 0
-      ? `<div class="mini-bar figure"><div style="width:max(0.5rem, ${(v / peak) * 100}%);background:${providerColor(model.provider)}"></div></div>`
+      ? `<div class="mini-bar figure"><div style="width:max(0.5rem, ${(v / peak) * 100}%);background:${color}"></div></div>`
       : "";
     const unpriced = model.costSource === "unpriced" && model.totalTokens > 0;
     return `<tr>
       <td style="font-size:12px">${index + 1}</td>
-      <td class="left wrap" style="width:100%"><div class="model-cell"><span class="dot" style="background:${providerColor(model.provider)}" title="${escapeHtml(providerLabel(model.provider))}"></span>${escapeHtml(model.model)}</div>${bar}</td>
+      <td class="left wrap" style="width:100%"><div class="model-cell"><span class="dot" style="background:${color}"${dotTitle}></span>${escapeHtml(model.model)}</div>${bar}</td>
       <td class="fg figure">${unpriced ? '<span class="muted">Unpriced</span>' : formatUsd(model.costUsd)}</td>
       <td class="hide-sm figure">${total > 0 && !(metric === "cost" && unpriced) ? formatPercent(v / total) : ""}</td>
       <td class="figure">${formatTokens(model.totalTokens)}</td>
@@ -1281,6 +1572,50 @@ function modelTable(metric) {
   return `<table>
     <thead><tr><th>#</th><th class="left" style="width:100%">Model</th><th>Cost</th><th class="hide-sm">Share</th><th>Tokens</th></tr></thead>
     <tbody>${rows || '<tr class="empty-row"><td colspan="5">No activity in this window.</td></tr>'}</tbody>
+  </table>`;
+}
+
+function modelTimeTable(chartSeries, periods, hourly, metric) {
+  const modelTrend = state.data.modelTrend ?? [];
+  if (modelTrend.length === 0) {
+    return '<table><tbody><tr class="empty-row"><td>Model history will appear after the next sync.</td></tr></tbody></table>';
+  }
+  const cols = chartSeries.slice(0, 6);
+  const colModels = new Set(cols.filter((c) => c.model).map((c) => c.model));
+  const hasOtherCol = chartSeries.length > cols.length || cols.some((c) => c.otherModels);
+  const displayCols = cols.filter((c) => c.model);
+  if (hasOtherCol) displayCols.push({ key: OTHER_MODEL_KEY, label: "Other", other: true });
+
+  const byPeriod = new Map();
+  for (const pt of modelTrend) {
+    const entry = byPeriod.get(pt.bucket) ?? { cost: 0, tokens: 0, byCol: new Map() };
+    entry.cost += Number(pt.costUsd) || 0;
+    entry.tokens += Number(pt.tokens) || 0;
+    const colKey = colModels.has(pt.model) ? pt.model : OTHER_MODEL_KEY;
+    const prev = entry.byCol.get(colKey) ?? { cost: 0, tokens: 0 };
+    prev.cost += Number(pt.costUsd) || 0;
+    prev.tokens += Number(pt.tokens) || 0;
+    entry.byCol.set(colKey, prev);
+    byPeriod.set(pt.bucket, entry);
+  }
+  const list = periods.filter((period) => byPeriod.has(period)).reverse();
+  const fmt = metric === "tokens" ? formatTokens : formatUsd;
+  const rows = list.map((period) => {
+    const entry = byPeriod.get(period);
+    return `<tr>
+      <td class="fg">${formatPeriod(period, hourly)}</td>
+      ${displayCols.map((col) => {
+        const cell = entry.byCol.get(col.other ? OTHER_MODEL_KEY : col.model);
+        return `<td class="figure">${fmt(cell ? (metric === "tokens" ? cell.tokens : cell.cost) : 0)}</td>`;
+      }).join("")}
+      <td class="fg figure">${formatUsd(entry.cost)}</td>
+      <td class="figure">${formatTokens(entry.tokens)}</td>
+    </tr>`;
+  }).join("");
+  return `<table>
+    <colgroup><col style="width:28%"></colgroup>
+    <thead><tr><th>${hourly ? "Hour" : "Day"}</th>${displayCols.map((col) => `<th>${escapeHtml(col.label)}</th>`).join("")}<th>Total</th><th>Tokens</th></tr></thead>
+    <tbody>${rows || `<tr class="empty-row"><td colspan="${displayCols.length + 3}">No activity in this window.</td></tr>`}</tbody>
   </table>`;
 }
 
@@ -1415,42 +1750,80 @@ function bandPath(topPoints, topSegments, bottomPoints, bottomSegments) {
   return `${path} Z`;
 }
 
-function renderChart(visibleSeries, totalSeriesCount, periods, hourly, metric) {
+function renderChart(visibleSeries, totalSeriesCount, periods, hourly, metric, { byModel = false } = {}) {
   const host = $("chart");
   if (totalSeriesCount === 0 || periods.length === 0) {
     host.innerHTML = '<div class="chart-empty">No activity in this window.</div>';
     return;
   }
   if (visibleSeries.length === 0) {
-    host.innerHTML = '<div class="chart-empty">No providers selected. Click a provider to show it on the chart.</div>';
+    host.innerHTML = `<div class="chart-empty">No ${byModel ? "models" : "providers"} selected. Click a ${byModel ? "model" : "provider"} to show it on the chart.</div>`;
+    return;
+  }
+  const modelTrendPoints = state.data.modelTrend ?? [];
+  if (byModel && modelTrendPoints.length === 0) {
+    host.innerHTML = '<div class="chart-empty">Model trend will appear after the next sync.</div>';
     return;
   }
   const byProviderKey = new Map(state.data.trend.map((point) => [`${point.bucket}\0${point.provider}`, point]));
   const byAccountKey = new Map((state.data.accountTrend ?? []).map((point) => [`${point.bucket}\0${point.provider}\0${point.accountId}`, point]));
+  const byModelKey = new Map();
+  if (byModel) {
+    for (const point of modelTrendPoints) {
+      const k = `${point.bucket}\0${point.model}`;
+      const existing = byModelKey.get(k) ?? { tokens: 0, costUsd: 0 };
+      existing.tokens += Number(point.tokens) || 0;
+      existing.costUsd += Number(point.costUsd) || 0;
+      byModelKey.set(k, existing);
+    }
+  }
   const valueAt = (period, item) => {
+    if (byModel) {
+      if (item.otherModels) {
+        let sum = 0;
+        for (const name of item.otherModels) {
+          const point = byModelKey.get(`${period}\0${name}`);
+          if (point) sum += metric === "tokens" ? point.tokens : point.costUsd;
+        }
+        return sum;
+      }
+      const point = byModelKey.get(`${period}\0${item.model}`);
+      return point ? (metric === "tokens" ? point.tokens : point.costUsd) : 0;
+    }
     const point = item.accountId
       ? byAccountKey.get(`${period}\0${item.provider}\0${item.accountId}`)
       : byProviderKey.get(`${period}\0${item.provider}`);
     return point ? (metric === "tokens" ? point.tokens : point.costUsd) : 0;
   };
 
-  // Group visible series by provider so multi-account providers render as nested stacked bands
-  // inside a single combined provider envelope, rather than separate overlapping curves from 0.
+  // In provider view, group visible series by provider so multi-account providers render as nested
+  // stacked bands. In model view, each model is its own top-level curve (no provider/account grouping).
   const groups = [];
-  const groupByProvider = new Map();
-  for (const item of visibleSeries) {
-    let group = groupByProvider.get(item.provider);
-    if (!group) {
-      group = {
-        provider: item.provider,
-        label: providerLabel(item.provider),
-        color: providerColor(item.provider),
-        items: [],
-      };
-      groupByProvider.set(item.provider, group);
-      groups.push(group);
+  if (byModel) {
+    for (const item of visibleSeries) {
+      groups.push({
+        provider: item.key,
+        label: item.label,
+        color: item.color,
+        items: [item],
+      });
     }
-    group.items.push(item);
+  } else {
+    const groupByProvider = new Map();
+    for (const item of visibleSeries) {
+      let group = groupByProvider.get(item.provider);
+      if (!group) {
+        group = {
+          provider: item.provider,
+          label: providerLabel(item.provider),
+          color: providerColor(item.provider),
+          items: [],
+        };
+        groupByProvider.set(item.provider, group);
+        groups.push(group);
+      }
+      group.items.push(item);
+    }
   }
 
   const stepX = periods.length > 1 ? VIEW_WIDTH / (periods.length - 1) : 0;
@@ -1525,7 +1898,7 @@ function renderChart(visibleSeries, totalSeriesCount, periods, hourly, metric) {
   host.innerHTML = `<div class="chart">
     <div class="chart-row">
       <div class="y-axis" aria-hidden="true">${yLabels}</div>
-      <div class="plot" role="img" aria-label="${escapeHtml(`${hourly ? "Hourly" : "Daily"} ${metric === "tokens" ? "tokens" : "cost"} by provider`)}">
+      <div class="plot" role="img" aria-label="${escapeHtml(`${hourly ? "Hourly" : "Daily"} ${metric === "tokens" ? "tokens" : "cost"} by ${byModel ? "model" : "provider"}`)}">
         <svg viewBox="0 0 ${VIEW_WIDTH} ${VIEW_HEIGHT}" preserveAspectRatio="none">
           ${grid}${areaPaths.join("")}${innerLinePaths.join("")}${outerLinePaths.join("")}
           <line id="guide" x1="0" x2="0" y1="${PLOT_TOP}" y2="${VIEW_HEIGHT}" stroke="var(--muted-foreground)" stroke-width="1" stroke-dasharray="3 3" vector-effect="non-scaling-stroke" visibility="hidden"/>
@@ -1969,6 +2342,17 @@ $("usageView").addEventListener("click", (event) => {
       $("usageView").querySelector(selector)?.focus();
     }
   };
+  const groupByBtn = event.target.closest("[data-group-by]");
+  if (groupByBtn) {
+    const next = groupByBtn.dataset.groupBy === "model" ? "model" : "provider";
+    if (next !== state.groupBy) {
+      state.groupBy = next;
+      writePreference("groupBy", state.groupBy);
+      renderUsage();
+    }
+    restoreFocus(`[data-group-by="${CSS.escape(state.groupBy)}"]`);
+    return;
+  }
   const breakdown = event.target.closest("[data-breakdown]");
   if (breakdown) {
     state.breakdown = breakdown.dataset.breakdown;
@@ -1977,8 +2361,43 @@ $("usageView").addEventListener("click", (event) => {
     return;
   }
   if (!state.data) return;
+  const metric = state.metric === "tokens" ? "tokens" : "cost";
+  if (state.groupBy === "model") {
+    const { series: allModelSeries } = buildModelSeries(mergeModelsByName(state.data.models, metric));
+    if (event.target.closest("[data-show-all-series]")) {
+      state.hiddenModels.clear();
+      writeHiddenModels(allModelSeries);
+      renderUsage();
+      $("usageView").querySelector(".provider-toggle")?.focus();
+      return;
+    }
+    const soloSeries = event.target.closest("[data-solo-series]");
+    if (soloSeries) {
+      const target = soloSeries.dataset.soloSeries;
+      const visible = allModelSeries.filter((item) => !isModelSeriesHidden(item.key));
+      if (visible.length === 1 && visible[0].key === target) {
+        state.hiddenModels.clear();
+      } else {
+        state.hiddenModels = new Set(allModelSeries.filter((item) => item.key !== target).map((item) => item.key));
+      }
+      writeHiddenModels(allModelSeries);
+      renderUsage();
+      restoreFocus(`[data-solo-series="${CSS.escape(target)}"]`);
+      return;
+    }
+    const toggleSeries = event.target.closest("[data-toggle-series]");
+    if (toggleSeries) {
+      const key = toggleSeries.dataset.toggleSeries;
+      if (state.hiddenModels.has(key)) state.hiddenModels.delete(key);
+      else state.hiddenModels.add(key);
+      writeHiddenModels(allModelSeries);
+      renderUsage();
+      restoreFocus(`[data-toggle-series="${CSS.escape(key)}"]`);
+    }
+    return;
+  }
   const activeProviders = state.data.providers.filter((row) => row.totalTokens > 0 || row.costUsd > 0);
-  const allSeries = buildChartSeries(activeProviders, state.metric === "tokens" ? "tokens" : "cost");
+  const allSeries = buildChartSeries(activeProviders, metric);
 
   if (event.target.closest("[data-show-all-series]")) {
     state.hiddenSeries.clear();
@@ -2109,6 +2528,11 @@ function handleErrorAction(event) {
     }
     return;
   }
+  if (event.target.closest("[data-dismiss-connected]")) {
+    state.connectedNotice = false;
+    renderNotices();
+    return;
+  }
   if (event.target.closest("[data-enable-auto-refresh]")) {
     setAutoRefresh(true);
     return;
@@ -2149,9 +2573,64 @@ $("accessBtn").addEventListener("click", () => {
   else render();
 });
 $("skillBtn").addEventListener("click", () => openSkillPage(!state.skillOpen));
-window.addEventListener("popstate", () => {
+function handleHashChange() {
+  state.connectReq = parseConnectHash();
+  if (location.hash === "#connected") {
+    state.connectedNotice = true;
+    history.replaceState(null, "", `${location.pathname}${location.search}`);
+  }
+  renderAuthView();
+  renderConnectView();
+  renderNotices();
   const open = location.hash === "#skill";
   if (open !== state.skillOpen) openSkillPage(open);
+  else syncControls();
+}
+window.addEventListener("popstate", handleHashChange);
+window.addEventListener("hashchange", handleHashChange);
+$("connectView").addEventListener("click", async (event) => {
+  if (!(event.target instanceof Element) || !state.connectReq || state.connectBusy) return;
+  if (event.target.closest("[data-connect-cancel]")) {
+    const req = state.connectReq;
+    const params = new URLSearchParams({ state: req.state, cancelled: "1" });
+    state.connectReq = null;
+    history.replaceState(null, "", `${location.pathname}${location.search}`);
+    syncControls();
+    renderConnectView();
+    window.location.assign(`http://127.0.0.1:${req.port}/callback?${params.toString()}`);
+    return;
+  }
+  if (!event.target.closest("[data-connect-approve]")) return;
+  const req = state.connectReq;
+  state.connectBusy = true;
+  state.connectError = null;
+  renderConnectView();
+  try {
+    const [syncRes, agentRes] = await Promise.all([
+      fetchJsonWithTimeout("/api/tokens", null, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: `${req.machine} sync`.slice(0, 64), scope: "sync" }),
+        timeoutMs: LIMITS_TIMEOUT_MS,
+      }),
+      fetchJsonWithTimeout("/api/tokens", null, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: `${req.machine} agent`.slice(0, 64), scope: "limits:read" }),
+        timeoutMs: LIMITS_TIMEOUT_MS,
+      }),
+    ]);
+    const params = new URLSearchParams({
+      state: req.state,
+      sync: syncRes.token,
+      agent: agentRes.token,
+    });
+    window.location.assign(`http://127.0.0.1:${req.port}/callback?${params.toString()}`);
+  } catch (error) {
+    state.connectBusy = false;
+    state.connectError = error?.message || "Could not create device tokens.";
+    renderConnectView();
+  }
 });
 $("skillView").addEventListener("click", async (event) => {
   if (!(event.target instanceof Element)) return;
@@ -2180,10 +2659,11 @@ $("authView").addEventListener("submit", async (event) => {
   if (!loginForm && !setupForm) return;
   event.preventDefault();
   if (state.authBusy) return;
+  // Read form values before changing form state so inputs remain intact during submission.
+  const data = new FormData(event.target);
   state.authBusy = true;
   state.authError = null;
   renderAuthView();
-  const data = new FormData(event.target);
   try {
     if (setupForm) {
       await fetchJsonWithTimeout("/api/auth/setup", null, {
@@ -2208,6 +2688,8 @@ $("authView").addEventListener("submit", async (event) => {
       state.authError = null;
       syncControls();
       renderAuthView();
+      renderConnectView();
+      if (state.connectReq) return;
       if (state.skillOpen) loadSkillPage();
       if (state.metric === "limits") refreshLimits({ force: false, showLoading: true });
       else load();
@@ -2240,6 +2722,15 @@ $("accessView").addEventListener("click", async (event) => {
       await navigator.clipboard.writeText(state.newToken.token);
       const btn = event.target.closest("[data-copy-token]");
       btn.textContent = "Copied";
+    } catch { /* clipboard unavailable */ }
+    return;
+  }
+  const copyBtn = event.target.closest("[data-copy]");
+  if (copyBtn) {
+    try {
+      await navigator.clipboard.writeText(copyBtn.dataset.copy);
+      copyBtn.textContent = "Copied";
+      setTimeout(() => { copyBtn.textContent = "Copy"; }, 1500);
     } catch { /* clipboard unavailable */ }
     return;
   }
@@ -2390,7 +2881,10 @@ async function boot() {
   }
   syncControls();
   renderAuthView();
+  renderConnectView();
+  renderNotices();
   if (state.mode === "cloudflare" && !state.authenticated) return;
+  if (state.connectReq) return;
   if (state.skillOpen) loadSkillPage();
   if (state.metric === "limits") {
     refreshLimits({ force: false, showLoading: true });
