@@ -322,6 +322,40 @@ function compareLimitAccounts(a, b, now = Date.now()) {
   return String(a.label ?? "").localeCompare(String(b.label ?? ""));
 }
 
+function normalizeAccountLabel(provider, label) {
+  const raw = String(label ?? "").trim().toLowerCase().replace(/[\s_-]+/g, " ");
+  if (!raw) return "";
+  if (provider === "claude" && (raw === "claude code" || raw === "claude")) return "claude";
+  if (provider === "codex" && (raw === "openai codex" || raw === "codex")) return "codex";
+  return raw;
+}
+
+function preferLimitCandidate(existing, candidate) {
+  const existingHasWindows = (existing.windows?.length ?? 0) > 0;
+  const candidateHasWindows = (candidate.windows?.length ?? 0) > 0;
+  if (candidateHasWindows !== existingHasWindows) return candidateHasWindows;
+  const existingStale = Boolean(existing.stale);
+  const candidateStale = Boolean(candidate.stale);
+  if (candidateStale !== existingStale) return !candidateStale;
+  const existingAt = Date.parse(existing.checkedAt ?? "") || 0;
+  const candidateAt = Date.parse(candidate.checkedAt ?? "") || 0;
+  return candidateAt > existingAt;
+}
+
+function pickCanonicalLimitId(aliasIds, overrides) {
+  const sorted = [...aliasIds].sort((a, b) => {
+    const aStandalone = a.startsWith("standalone:") ? 1 : 0;
+    const bStandalone = b.startsWith("standalone:") ? 1 : 0;
+    if (aStandalone !== bStandalone) return aStandalone - bStandalone;
+    return a.localeCompare(b);
+  });
+  for (const id of sorted) {
+    const override = overrides.get(id);
+    if (override && parseYmd(override.date)) return { id, override };
+  }
+  return { id: sorted[0], override: null };
+}
+
 async function readMergedLimits(env, machineFilter = null) {
   const query = machineFilter
     ? env.DB.prepare(
@@ -336,7 +370,9 @@ async function readMergedLimits(env, machineFilter = null) {
   ]);
 
   const overrides = new Map(overrideRows.map((r) => [r.account_id, r]));
+  const entries = [];
   const byId = new Map();
+  const byLabelKey = new Map();
   let latestSyncAt = null;
 
   for (const row of rows) {
@@ -351,28 +387,59 @@ async function readMergedLimits(env, machineFilter = null) {
     for (const account of list) {
       if (!account || typeof account.id !== "string") continue;
       const candidate = { ...account, machineId: row.machine_id, machineLabel: row.machine_label };
-      const existing = byId.get(account.id);
-      if (!existing) {
-        byId.set(account.id, candidate);
+      const normalized = normalizeAccountLabel(account.provider, account.label);
+      const labelKey = normalized ? `${account.provider ?? ""}\0${normalized}` : "";
+
+      let entry = byId.get(account.id);
+      if (!entry && labelKey) {
+        const sameLabel = byLabelKey.get(labelKey) ?? [];
+        // Merge across different machines that assigned different T3 instance IDs to the same account,
+        // while keeping two distinct accounts on the same machine separate even if they share a label.
+        entry = sameLabel.find((item) => !item.machineIds.has(row.machine_id)) ?? null;
+      }
+
+      if (!entry) {
+        entry = {
+          account: candidate,
+          aliasIds: new Set([account.id]),
+          machineIds: new Set([row.machine_id]),
+        };
+        entries.push(entry);
+        byId.set(account.id, entry);
+        if (labelKey) {
+          const bucket = byLabelKey.get(labelKey) ?? [];
+          bucket.push(entry);
+          byLabelKey.set(labelKey, bucket);
+        }
         continue;
       }
-      const existingHasWindows = (existing.windows?.length ?? 0) > 0;
-      const candidateHasWindows = (candidate.windows?.length ?? 0) > 0;
-      if (candidateHasWindows && !existingHasWindows) {
-        byId.set(account.id, candidate);
-      } else if (candidateHasWindows === existingHasWindows) {
-        const existingAt = Date.parse(existing.checkedAt ?? "") || 0;
-        const candidateAt = Date.parse(candidate.checkedAt ?? "") || 0;
-        if (candidateAt > existingAt) byId.set(account.id, candidate);
+
+      entry.aliasIds.add(account.id);
+      entry.machineIds.add(row.machine_id);
+      byId.set(account.id, entry);
+      if (labelKey) {
+        const bucket = byLabelKey.get(labelKey) ?? [];
+        if (!bucket.includes(entry)) bucket.push(entry);
+        byLabelKey.set(labelKey, bucket);
       }
+
+      const takeCandidate = preferLimitCandidate(entry.account, candidate);
+      const winner = takeCandidate ? candidate : entry.account;
+      const loser = takeCandidate ? entry.account : candidate;
+      entry.account = {
+        ...winner,
+        renewal: winner.renewal ?? loser.renewal,
+        externalUsage: winner.externalUsage ?? loser.externalUsage,
+      };
     }
   }
 
   const now = new Date();
   const nowMs = now.getTime();
-  const accounts = [...byId.values()].map((account) => {
-    const override = overrides.get(account.id);
-    if (!override || !parseYmd(override.date)) return account;
+  const accounts = entries.map((entry) => {
+    const { id: canonicalId, override } = pickCanonicalLimitId(entry.aliasIds, overrides);
+    const account = canonicalId ? { ...entry.account, id: canonicalId } : entry.account;
+    if (!override) return account;
     const cadence = VALID_CADENCES.has(override.cadence) ? override.cadence : "monthly";
     const date = nextCalendarDate(override.date, cadence, now);
     return {
@@ -507,6 +574,7 @@ function mergeUsageSnapshots(snapshots, days, limits, latestSyncAt) {
   const summary = blankAggregate();
   const providers = new Map();
   const accountsByProvider = new Map();
+  const usageLabelIndex = new Map();
   const models = new Map();
   const trend = new Map();
   const accountTrend = new Map();
@@ -520,6 +588,8 @@ function mergeUsageSnapshots(snapshots, days, limits, latestSyncAt) {
 
   for (const snap of snapshots) {
     const p = snap.payload;
+    const machineKey = snap.machineId ?? snap.machineLabel ?? "";
+    const remapAccountId = new Map();
     if (!newestSyncAt || snap.updatedAt > newestSyncAt) newestSyncAt = snap.updatedAt;
     addAggregateInto(summary, p.summary);
     if (Number.isFinite(p.meta?.sinceMs)) minSince = Math.min(minSince, p.meta.sinceMs);
@@ -544,10 +614,31 @@ function mergeUsageSnapshots(snapshots, days, limits, latestSyncAt) {
           accMap = new Map();
           accountsByProvider.set(row.provider, accMap);
         }
-        if (!accMap.has(acc.id)) {
-          accMap.set(acc.id, { id: acc.id, label: acc.label, provider: row.provider, ...blankAggregate() });
+        const normalized = acc.id === "__other" ? "" : normalizeAccountLabel(row.provider, acc.label);
+        const labelKey = normalized ? `${row.provider}\0${normalized}` : "";
+        let canonicalId = acc.id;
+        if (!accMap.has(canonicalId) && labelKey) {
+          const candidates = usageLabelIndex.get(labelKey) ?? [];
+          const match = candidates.find((item) => !item.machineIds.has(machineKey));
+          if (match) {
+            canonicalId = match.id;
+            match.machineIds.add(machineKey);
+          }
         }
-        addAggregateInto(accMap.get(acc.id), acc);
+        if (!accMap.has(canonicalId)) {
+          accMap.set(canonicalId, { id: canonicalId, label: acc.label, provider: row.provider, ...blankAggregate() });
+          if (labelKey) {
+            const bucket = usageLabelIndex.get(labelKey) ?? [];
+            bucket.push({ id: canonicalId, machineIds: new Set([machineKey]) });
+            usageLabelIndex.set(labelKey, bucket);
+          }
+        } else if (labelKey) {
+          const bucket = usageLabelIndex.get(labelKey) ?? [];
+          const existingIdx = bucket.find((item) => item.id === canonicalId);
+          if (existingIdx) existingIdx.machineIds.add(machineKey);
+        }
+        remapAccountId.set(`${row.provider}\0${acc.id}`, canonicalId);
+        addAggregateInto(accMap.get(canonicalId), acc);
       }
     }
     for (const model of p.models ?? []) {
@@ -563,11 +654,12 @@ function mergeUsageSnapshots(snapshots, days, limits, latestSyncAt) {
       trend.set(key, existing);
     }
     for (const pt of p.accountTrend ?? []) {
-      const key = `${pt.bucket}\0${pt.provider}\0${pt.accountId}`;
+      const mappedAccountId = remapAccountId.get(`${pt.provider}\0${pt.accountId}`) ?? pt.accountId;
+      const key = `${pt.bucket}\0${pt.provider}\0${mappedAccountId}`;
       const existing = accountTrend.get(key) ?? {
         bucket: pt.bucket,
         provider: pt.provider,
-        accountId: pt.accountId,
+        accountId: mappedAccountId,
         tokens: 0,
         costUsd: 0,
       };
